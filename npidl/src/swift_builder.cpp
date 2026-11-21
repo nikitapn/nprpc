@@ -2724,7 +2724,8 @@ void SwiftBuilder::finalize()
   // Only import NPRPC for files not in the NPRPC module itself
   // nprpc_base and nprpc_nameserver are part of NPRPC module
   const auto& filename = ctx_->current_file();
-  if (filename != "nprpc_base" && filename != "nprpc_nameserver")
+  if (!ctx_->is_enum_only() && filename != "nprpc_base" &&
+      filename != "nprpc_nameserver")
     ofs << "import NPRPC\n\n";
 
   ofs << out.str();

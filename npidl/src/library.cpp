@@ -1926,6 +1926,7 @@ class Parser : public IParser
       throw_error(result.error());
     }
 
+    ctx_.record_enum_declaration();
     builder_.emit(&builders::Builder::emit_enum, e);
 
     return true;
@@ -1954,12 +1955,21 @@ class Parser : public IParser
   // ';'
   bool stmt_decl()
   {
-    return (check(&Parser::import_decl) || check(&Parser::const_decl) ||
-            check(&Parser::namespace_decl) ||
-            check(&Parser::something_that_could_have_attributes) ||
-            check(&Parser::enum_decl) || check(&Parser::alias_decl) ||
-            check(&Parser::module_decl) ||
-            check(&Parser::one, TokenId::Semicolon));
+    auto check_other_declaration = [this](auto declaration) {
+      if (!check(declaration))
+        return false;
+      ctx_.record_other_declaration();
+      return true;
+    };
+
+    return check_other_declaration(&Parser::import_decl) ||
+           check_other_declaration(&Parser::const_decl) ||
+           check(&Parser::namespace_decl) ||
+           check_other_declaration(&Parser::something_that_could_have_attributes) ||
+           check(&Parser::enum_decl) ||
+           check_other_declaration(&Parser::alias_decl) ||
+           check(&Parser::module_decl) ||
+           check(&Parser::one, TokenId::Semicolon);
   }
 
   // Error recovery support

@@ -758,6 +758,8 @@ class Context
   Namespace* nm_cur_;
   int exception_id_last = -1;
   bool parsing_builtins_ = false;
+  bool has_enum_declaration_ = false;
+  bool has_other_declaration_ = false;
 
   std::string module_name;
   int module_level = 0;
@@ -950,6 +952,23 @@ public:
   // child namespace instead of renaming root.
   void set_parsing_builtins(bool value) noexcept { parsing_builtins_ = value; }
   bool is_parsing_builtins() const noexcept { return parsing_builtins_; }
+
+  void record_enum_declaration() noexcept
+  {
+    if (!parsing_builtins_)
+      has_enum_declaration_ = true;
+  }
+
+  void record_other_declaration() noexcept
+  {
+    if (!parsing_builtins_)
+      has_other_declaration_ = true;
+  }
+
+  bool is_enum_only() const noexcept
+  {
+    return has_enum_declaration_ && !has_other_declaration_;
+  }
 
   // Reset context state after parsing builtins.
   // Keeps builtins in nm_global_, resets nm_root_ and nm_cur_ to global root.
