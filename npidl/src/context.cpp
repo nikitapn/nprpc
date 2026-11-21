@@ -60,6 +60,8 @@ void Context::reset(std::filesystem::path file_path)
   nm_cur_ = nm_global_;
   exception_id_last = -1;
   parsing_builtins_ = false;
+  has_enum_declaration_ = false;
+  has_other_declaration_ = false;
   module_name.clear();
   module_level = 0;
   structs_with_helpers_.clear();

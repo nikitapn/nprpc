@@ -691,6 +691,58 @@ TEST(DocComments, DocJsonOutput)
   EXPECT_EQ(text.find("__ex_id"), std::string::npos);
 }
 
+
+TEST(CodeGeneration, EnumOnlyFilesDoNotRequireRuntime)
+{
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("npidl_enum_only_" + std::to_string(::getpid()));
+  std::filesystem::create_directories(dir);
+  const auto plain = dir / "plain.npidl";
+  const auto mixed = dir / "mixed.npidl";
+
+  std::ofstream(plain) << R"(
+module example.wire;
+enum Command: u32 {
+  /// Draw a rectangle.
+  rect = 7
+}
+namespace nested {
+  enum Mode: u8 { enabled = 1 }
+}
+)";
+  std::ofstream(mixed) << kDocSample;
+
+  npidl::CompilationBuilder builder;
+  builder.set_input_files({plain, mixed}).set_output_dir(dir).with_language_cpp()
+      .with_language_swift();
+  builder.build()->compile();
+
+  auto read = [&](const char* name) {
+    std::ifstream in(dir / name);
+    EXPECT_TRUE(in.good()) << name;
+    std::stringstream contents;
+    contents << in.rdbuf();
+    return contents.str();
+  };
+  const auto plain_cpp = read("plain.hpp");
+  const auto plain_swift = read("plain.swift");
+  const auto mixed_cpp = read("mixed.hpp");
+  const auto mixed_swift = read("mixed.swift");
+  EXPECT_FALSE(std::filesystem::exists(dir / "plain.cpp"));
+  EXPECT_TRUE(std::filesystem::exists(dir / "mixed.cpp"));
+  std::filesystem::remove_all(dir);
+
+  EXPECT_NE(plain_cpp.find("#include <cstdint>"), std::string::npos);
+  EXPECT_NE(plain_cpp.find("namespace example::wire"), std::string::npos);
+  EXPECT_NE(plain_cpp.find("/// Draw a rectangle.\n  rect = 7"), std::string::npos);
+  EXPECT_EQ(plain_cpp.find("<nprpc/"), std::string::npos);
+  EXPECT_EQ(plain_cpp.find("NPRPC_EXPORT"), std::string::npos);
+  EXPECT_NE(plain_swift.find("/// Draw a rectangle.\n  case rect = 7"), std::string::npos);
+  EXPECT_EQ(plain_swift.find("import NPRPC"), std::string::npos);
+  EXPECT_NE(mixed_cpp.find("#include <nprpc/flat.hpp>"), std::string::npos);
+  EXPECT_NE(mixed_swift.find("import NPRPC"), std::string::npos);
+}
+
 } // namespace npidltest
 
 int main(int argc, char** argv)
