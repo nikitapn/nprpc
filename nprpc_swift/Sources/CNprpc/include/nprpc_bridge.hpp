@@ -119,6 +119,8 @@ struct RpcBuildConfig {
 
     std::string ssl_client_self_signed_cert_path;
 
+    size_t shm_ring_bytes = 0;
+    size_t shm_message_bytes = 0;
     std::string shm_egress_channel;
     std::string shm_ingress_channel;
 };

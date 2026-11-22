@@ -8,6 +8,7 @@ import CxxStdlib
 
 /// Internal configuration state shared across all builders
 class BuildConfig {
+    var shmSizes: (ring: Int, message: Int)?
     var telemetryEnabled = false
     var telemetryMinIntervalMs: UInt32 = 250
     var telemetryAllowAnonymous = false
@@ -90,6 +91,10 @@ public protocol RpcBuilderProtocol {
     /// TLS trust and optional identity for outbound QUIC connections.
     @discardableResult
     func quicClientTls(caFile: String, certFile: String, keyFile: String) -> Self
+
+    /// Sizes of each ring and largest message for accepted shared-memory connections.
+    @discardableResult
+    func shmChannelSizes(ringBytes: Int, maxMessageBytes: Int) -> Self
 
     /// Set log level (uses LogLevel from Generated/nprpc.swift)
     @discardableResult
@@ -200,6 +205,12 @@ extension RpcBuilderInternal {
         return self
     }
 
+    @discardableResult
+    public func shmChannelSizes(ringBytes: Int, maxMessageBytes: Int) -> Self {
+        config.shmSizes = (ringBytes, maxMessageBytes)
+        return self
+    }
+
     public func withTcp(_ port: UInt16) -> RpcBuilderTcp {
         config.tcpPort = port
         return RpcBuilderTcp(config: config)
@@ -226,6 +237,15 @@ extension RpcBuilderInternal {
         cxxConfig.telemetry_allow_anonymous = config.telemetryAllowAnonymous
         cxxConfig.telemetry_router_stats_file = std.string(config.telemetryRouterStatsFile)
         cxxConfig.log_level = UInt32(config.logLevel.rawValue)
+
+        if let sizes = config.shmSizes {
+            guard sizes.ring >= 65536, sizes.message > 0, sizes.message < sizes.ring,
+                  sizes.message <= 0x7fff_fffe else {
+                throw RuntimeError(message: "Invalid shared-memory channel sizes")
+            }
+            cxxConfig.shm_ring_bytes = sizes.ring
+            cxxConfig.shm_message_bytes = sizes.message
+        }
 
         // Hostname
         cxxConfig.hostname = std.string(config.hostname)

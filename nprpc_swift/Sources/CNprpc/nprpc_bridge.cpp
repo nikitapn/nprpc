@@ -396,6 +396,10 @@ bool RpcHandle::initialize(RpcBuildConfig* config) {
         cxxConfig.quic_client_tls = {config->quic_trusted_server_ca_file,
             config->quic_client_cert_file, config->quic_client_key_file};
         cxxConfig.ssl_client_self_signed_cert_path = config->ssl_client_self_signed_cert_path;
+        if (config->shm_ring_bytes) {
+            cxxConfig.shm_ring_buffer_size = config->shm_ring_bytes;
+            cxxConfig.shm_max_message_size = config->shm_message_bytes;
+        }
         cxxConfig.shm_egress_channel  = config->shm_egress_channel;
         cxxConfig.shm_ingress_channel = config->shm_ingress_channel;
 
