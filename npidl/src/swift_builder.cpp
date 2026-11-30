@@ -1800,10 +1800,14 @@ void SwiftBuilder::emit_servant_stream_dispatch(AstInterfaceDecl* ifs,
     out << bl() << "nprpc_stream_manager_defer_stream_start(streamManager, streamId)\n";
     out << bl() << "makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Success)\n";
     out << bl() << "Task {\n" << bb(false);
+    out << bl() << "do {\n" << bb(false);
     out << bl() << "for await value in source {\n" << bb(false);
     out << bl() << "try await writer.write(value)\n";
     out << eb();
     out << bl() << "writer.close()\n";
+    out << eb(false) << bl() << "} catch {\n" << bb(false);
+    out << bl() << "writer.abort()\n";
+    out << eb();
     out << eb() << "\n";
 
     if (fn->is_throwing()) {
