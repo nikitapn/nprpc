@@ -728,8 +728,10 @@ struct BuildConfig {
   /// Outbound QUIC: when nonempty, the name a server's certificate is checked
   /// against and sent as SNI, instead of the host its endpoint names — for
   /// servers pinned by their own certificate in `quic_client_tls.ca_file`
-  /// and reached at whatever address. Last, so that adding it moved no field
-  /// a built binary reads.
+  /// and reached at whatever address. Last, which moved no field — but the
+  /// struct grew, and code that allocates a BuildConfig itself (the Swift
+  /// bridge does, on its stack) must be rebuilt against this header: an old
+  /// one hands the library a struct without this string.
   std::string quic_client_server_name;
 };
 

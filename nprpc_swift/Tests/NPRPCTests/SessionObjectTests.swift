@@ -44,6 +44,9 @@ private final class FactoryServant: SessionFactoryServant, @unchecked Sendable {
     }
 
     override func open(name: String) throws -> NPRPCObject {
+        if name == "long-failure" {
+            throw TestException(message: String(repeating: "a long failure ", count: 700), code: 7)
+        }
         guard let context = sessionContext else {
             throw TestException(message: "no session context", code: 1)
         }
@@ -148,6 +151,27 @@ final class SessionObjectTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertTrue(released.contains("short-lived"), "the servant outlived its last reference")
+    }
+
+    /// An exception bigger than the reply buffer's first allocation: the
+    /// buffer grows while the exception is marshalled, and the header must
+    /// be written into where it is afterwards. Over TCP the request's own
+    /// buffer is reused for the reply, as over QUIC; the client used to read
+    /// a size field holding the message's text and drop the connection.
+    func testALongExceptionArrivesWhole() async throws {
+        for factory in [Self.overTcp!, Self.overShm!] {
+            do {
+                _ = try await factory.open(name: "long-failure")
+                XCTFail("no exception")
+            } catch let error as TestException {
+                XCTAssertEqual(error.code, 7)
+                XCTAssertEqual(error.message, String(repeating: "a long failure ", count: 700))
+            }
+            // And the connection is still good.
+            let object = try await factory.open(name: "after")
+            let name = try await XCTUnwrap(narrow(object, to: SessionItem.self)).name()
+            XCTAssertEqual(name, "after")
+        }
     }
 
     func testConcurrentCallsSeeTheirOwnContext() async throws {

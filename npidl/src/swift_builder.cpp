@@ -1637,8 +1637,11 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
         out << bl() << "obuf.consume(obuf.size)\n";
         out << bl() << "obuf.prepare(" << initial_size << ")\n";
         out << bl() << "obuf.commit(" << initial_size << ")\n";
-        out << bl() << "guard let exData = obuf.data else { return }\n";
         out << bl() << "marshal_" << ex->name << "(buffer: obuf, offset: " << offset << ", data: e)\n";
+        // After marshalling, which can grow the buffer and move it: a pointer
+        // taken before wrote the header into freed memory, and a long message
+        // went out with a size field holding its own text.
+        out << bl() << "guard let exData = obuf.data else { return }\n";
         out << bl() << "exData.storeBytes(of: UInt32(obuf.size), toByteOffset: 0, as: UInt32.self)\n";
         out << bl() << "exData.storeBytes(of: impl.MessageId.Exception.rawValue, toByteOffset: 4, as: UInt32.self)\n";
         out << bl() << "exData.storeBytes(of: impl.MessageType.Answer.rawValue, toByteOffset: 8, as: UInt32.self)\n";
@@ -1765,9 +1768,12 @@ void SwiftBuilder::emit_servant_stream_dispatch(AstInterfaceDecl* ifs,
       out << bl() << "obuf.consume(obuf.size)\n";
       out << bl() << "obuf.prepare(" << initial_size << ")\n";
       out << bl() << "obuf.commit(" << initial_size << ")\n";
-      out << bl() << "guard let exData = obuf.data else { return }\n";
       out << bl() << "marshal_" << ex->name << "(buffer: obuf, offset: "
           << offset << ", data: e)\n";
+      // After marshalling, which can grow the buffer and move it: a pointer
+      // taken before wrote the header into freed memory, and a long message
+      // went out with a size field holding its own text.
+      out << bl() << "guard let exData = obuf.data else { return }\n";
       out << bl() << "exData.storeBytes(of: UInt32(obuf.size), toByteOffset: 0, as: UInt32.self)\n";
       out << bl() << "exData.storeBytes(of: impl.MessageId.Exception.rawValue, toByteOffset: 4, as: UInt32.self)\n";
       out << bl() << "exData.storeBytes(of: impl.MessageType.Answer.rawValue, toByteOffset: 8, as: UInt32.self)\n";
@@ -1852,9 +1858,12 @@ void SwiftBuilder::emit_servant_stream_dispatch(AstInterfaceDecl* ifs,
           out << bl() << "    obuf.consume(obuf.size)\n";
           out << bl() << "    obuf.prepare(" << initial_size << ")\n";
           out << bl() << "    obuf.commit(" << initial_size << ")\n";
-          out << bl() << "    guard let exData = obuf.data else { return }\n";
           out << bl() << "    marshal_" << ex->name
               << "(buffer: obuf, offset: " << offset << ", data: e)\n";
+          // After marshalling, which can grow the buffer and move it: a pointer
+          // taken before wrote the header into freed memory, and a long message
+          // went out with a size field holding its own text.
+          out << bl() << "    guard let exData = obuf.data else { return }\n";
           out << bl() << "    exData.storeBytes(of: UInt32(obuf.size), toByteOffset: 0, as: UInt32.self)\n";
           out << bl() << "    exData.storeBytes(of: impl.MessageId.Exception.rawValue, toByteOffset: 4, as: UInt32.self)\n";
           out << bl() << "    exData.storeBytes(of: impl.MessageType.Answer.rawValue, toByteOffset: 8, as: UInt32.self)\n";
@@ -1915,9 +1924,12 @@ void SwiftBuilder::emit_servant_stream_dispatch(AstInterfaceDecl* ifs,
           out << bl() << "    obuf.consume(obuf.size)\n";
           out << bl() << "    obuf.prepare(" << initial_size << ")\n";
           out << bl() << "    obuf.commit(" << initial_size << ")\n";
-          out << bl() << "    guard let exData = obuf.data else { return }\n";
           out << bl() << "    marshal_" << ex->name
               << "(buffer: obuf, offset: " << offset << ", data: e)\n";
+          // After marshalling, which can grow the buffer and move it: a pointer
+          // taken before wrote the header into freed memory, and a long message
+          // went out with a size field holding its own text.
+          out << bl() << "    guard let exData = obuf.data else { return }\n";
           out << bl() << "    exData.storeBytes(of: UInt32(obuf.size), toByteOffset: 0, as: UInt32.self)\n";
           out << bl() << "    exData.storeBytes(of: impl.MessageId.Exception.rawValue, toByteOffset: 4, as: UInt32.self)\n";
           out << bl() << "    exData.storeBytes(of: impl.MessageType.Answer.rawValue, toByteOffset: 8, as: UInt32.self)\n";
