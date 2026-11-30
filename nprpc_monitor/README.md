@@ -9,15 +9,14 @@ configured sampling interval. The console retains 120 samples per transport.
 
 Requires the sibling `../../HelloWorld` LavaUI checkout and its Linux development
 dependencies, Swift 6.4.1+, and a full NPRPC build with QUIC and HTTP/3 enabled.
-The monitor links the full library, including SHM. The compositor and ordinary
-Lava apps can continue to use their own SHM-only build.
+The monitor links the full library, `.build_relwith_debinfo`, which is the
+build the compositor and every Lava app use too.
 
 From the repository root:
 
 ```sh
 cmake --build .build_relwith_debinfo --target nprpc npidl -j4
 export NPRPC_SWIFT_PATH="$PWD/nprpc_swift"
-export NPRPC_BUILD_DIR=.build_relwith_debinfo
 swift build --package-path nprpc_monitor/app --scratch-path nprpc_monitor/.build -j4
 nprpc_monitor/run.sh
 ```
@@ -92,11 +91,9 @@ With `LAVA_CLIENT=1`, the app opens LavaHost first and borrows
 borrowed one. Windowed mode owns its runtime. The accessor requires the
 accompanying changes in the sibling HelloWorld checkout.
 
-`run.sh` selects the full library for the entire process, including compositor
-SHM calls and telemetry QUIC calls, and puts it first in `LD_LIBRARY_PATH`.
-The separate compositor process can retain its SHM-only build. The app manifest
-rejects a SHM-only build early. For a direct SwiftPM invocation, set
-`NPRPC_SWIFT_PATH` and `NPRPC_BUILD_DIR` as shown above.
+One library serves the whole process, compositor SHM calls and telemetry QUIC
+calls alike. For a direct SwiftPM invocation, set `NPRPC_SWIFT_PATH` as shown
+above.
 
 ```sh
 LAVA_CLIENT=1 nprpc_monitor/run.sh
@@ -264,8 +261,7 @@ the chart. The demo uses one HTTP/3 worker to avoid privileged reuseport BPF.
 Runtime integration rechecked with `LAVA_CLIENT=1`: opened a compositor SHM
 surface using the full library, connected to MonitorDemo over QUIC, received
 live samples, and rendered HTTP/3 counters. `/proc/<pid>/maps` showed exactly
-one libnprpc, from `.build_relwith_debinfo`. The app manifest was also checked
-against `.build_lava_shm` and rejected it with the expected diagnostic. The
+one libnprpc, from `.build_relwith_debinfo`. The
 service-only dependency graph contains NPRPC and swift-mustache, with no LavaUI.
 
 After moving the service to C++, rechecked default-off behavior, rejected
