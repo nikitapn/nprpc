@@ -993,7 +993,8 @@ void CppBuilder::assign_from_flat_type(AstTypeDecl* type,
 
     bool is_string = (wt->id == FieldType::String);
 
-    os << bd << "{\n" << bd + 1 << "auto span = " << op2 << (is_string ? "_d()();\n" : "();\n");
+    os << bd << "{\n" << bd + 1 << "auto span = " << op2
+       << (is_string && !top_object ? "_d()();\n" : "();\n");
 
     if (type->id == FieldType::Vector) {
       os << bd + 1 << op1 << ".resize(span.size());\n";

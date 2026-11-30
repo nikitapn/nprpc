@@ -586,6 +586,8 @@ void TSBuilder::emit_stream_serializer(AstTypeDecl* type, std::ostream& os)
       os << ") => { const buf = NPRPC.FlatBuffer.create(8 + value.byteLength); buf.commit(8); NPRPC.marshal_typed_array(buf, 0, value, "
          << elem_size << ", " << elem_align
          << "); return new Uint8Array(buf.array_buffer, 0, buf.size); })";
+    } else if (wt->id == FieldType::String) {
+      os << "((value: string[]) => { const buf = NPRPC.FlatBuffer.create(128); buf.commit(8); NPRPC.marshal_string_array(buf, 0, value); return new Uint8Array(buf.array_buffer, 0, buf.size); })";
     } else if (wt->id == FieldType::Struct) {
       auto* s = cflat(wt);
       os << "((value: ";
@@ -695,6 +697,8 @@ void TSBuilder::emit_stream_deserializer(AstTypeDecl* type, std::ostream& os)
          << get_typed_array_name(cft(wt)->token_id) << ") as ";
       emit_stream_value_type(type, os);
       os << ")";
+    } else if (wt->id == FieldType::String) {
+      os << "((data: Uint8Array) => NPRPC.unmarshal_string_array(NPRPC.FlatBuffer.from_array_buffer(data.slice().buffer), 0))";
     } else if (wt->id == FieldType::Struct) {
       auto* s = cflat(wt);
       os << "((data: Uint8Array) => NPRPC.unmarshal_struct_array(NPRPC.FlatBuffer.from_array_buffer(data.slice().buffer), 0, unmarshal_"

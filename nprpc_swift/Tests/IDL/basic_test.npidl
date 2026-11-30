@@ -28,6 +28,18 @@ message OptionalEnumPayload {
   color?: Color;
 }
 
+alias StreamVectorElement = one of {
+  colors: vector<Color>;
+  flags: vector<vector<boolean>>;
+  pairs: vector<string[2]>;
+  objects: vector<object>;
+  optionalColor: OptionalEnumPayload;
+};
+
+interface SwiftVectorStreams {
+  bidi_stream<vector<StreamVectorElement>, vector<StreamVectorElement>> Echo();
+}
+
 message Point {
   x: i32;
   y: i32;

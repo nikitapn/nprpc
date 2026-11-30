@@ -539,6 +539,13 @@ describe('NPRPC Integration Tests', function() {
             expect(received).to.deep.equal(['item_0', 'item_1', 'item_2']);
         });
 
+        it('should receive a string vector stream', async function() {
+            const testStreams = await resolveTestObject('object_stream_test', test.TestStreams);
+            const received = await collectStream(await testStreams.GetStringVectorStream(2));
+
+            expect(received).to.deep.equal([[], ['item_1', '', '雪', 'x'.repeat(256)]]);
+        });
+
         it('should receive a binary stream', async function() {
             const testStreams = await resolveTestObject('object_stream_test', test.TestStreams);
             const chunks: Uint8Array[] = await collectStream(await testStreams.GetBinaryStream(3));

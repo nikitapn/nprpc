@@ -92,6 +92,15 @@ public:
         }
     }
 
+    nprpc::StreamWriter<std::vector<std::string>> GetStringVectorStream(uint32_t count) override {
+        for (uint32_t i = 0; i < count; ++i) {
+            std::vector<std::string> chunk;
+            if (i != 0)
+                chunk = {"item_" + std::to_string(i), "", "雪", std::string(256, 'x')};
+            co_yield std::move(chunk);
+        }
+    }
+
     nprpc::StreamWriter<std::vector<uint8_t>> GetBinaryStream(uint32_t count) override {
         for (uint32_t i = 0; i < count; ++i) {
             std::vector<uint8_t> chunk{

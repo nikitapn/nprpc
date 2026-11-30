@@ -367,6 +367,23 @@ TEST_F(NprpcTest, TestObjectStream)
   exec_test(nprpc::ObjectActivationFlags::quic);
 }
 
+TEST_F(NprpcTest, TestStringVectorStream)
+{
+#include "common/tests/streams.inl"
+  TestStreamsImpl servant;
+  auto obj = bind_and_resolve<nprpc::test::TestStreams>(
+      servant, nprpc::ObjectActivationFlags::ws, "string_vector_stream_test");
+  auto reader = obj->GetStringVectorStream(2);
+
+  std::vector<std::vector<std::string>> received;
+  for (const auto& chunk : reader) {
+    received.push_back(chunk);
+  }
+  EXPECT_EQ(received, (std::vector<std::vector<std::string>>{
+      {}, {"item_1", "", "雪", std::string(256, 'x')},
+  }));
+}
+
 TEST_F(NprpcTest, TestClientStream)
 {
 #include "common/tests/streams.inl"

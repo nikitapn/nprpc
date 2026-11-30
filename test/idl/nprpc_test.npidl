@@ -221,6 +221,8 @@ interface TestStreams {
 	// StreamInit-time rejection (servant throws before returning the AsyncStream)
 	stream<u8> GetByteStreamOrThrow(size: u64) raises (AssertionFailed);
 
+	stream<vector<string>> GetStringVectorStream(count: u32);
+
 	// Client will send a stream of the specified size, then close it. Server will verify the contents match the expected pattern.
 	void UploadByteStream(expected_size: u64, data: client_stream<u8>);
 	void UploadStringStream(expected_count: u64, data: client_stream<string>);

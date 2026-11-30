@@ -125,8 +125,8 @@ public func unmarshal_struct_vector<T>(
     buffer: UnsafeRawPointer,
     offset: Int,
     elementSize: Int,
-    unmarshalElement: (UnsafeRawPointer, Int) -> T
-) -> [T] {
+    unmarshalElement: (UnsafeRawPointer, Int) throws -> T
+) rethrows -> [T] {
     let dataOffset = Int(buffer.load(fromByteOffset: offset + 0, as: UInt32.self)) + offset
     let n = buffer.load(fromByteOffset: offset + 4, as: UInt32.self)
     guard n != 0 else { return [] }
@@ -135,7 +135,7 @@ public func unmarshal_struct_vector<T>(
     result.reserveCapacity(Int(n))
     
     for i in 0..<Int(n) {
-        let element = unmarshalElement(buffer, dataOffset + i * elementSize)
+        let element = try unmarshalElement(buffer, dataOffset + i * elementSize)
         result.append(element)
     }
 
@@ -146,7 +146,7 @@ public func unmarshal_struct_vector<T>(
 
 /// Encodes a fixed-size array of plain values (`T[N]`). Used by generated code.
 public func marshal_fundamental_array<T>(buffer: FlatBuffer, offset: Int, array: [T], count: Int) {
-    guard let data = buffer.data else { return }
+    guard count > 0, let data = buffer.data else { return }
     array.withUnsafeBytes { bytes in
         data.advanced(by: offset).copyMemory(
             from: bytes.baseAddress!,
@@ -204,13 +204,13 @@ public func unmarshal_struct_array<T>(
     offset: Int,
     count: Int,
     elementSize: Int,
-    unmarshalElement: (UnsafeRawPointer, Int) -> T
-) -> [T] {
+    unmarshalElement: (UnsafeRawPointer, Int) throws -> T
+) rethrows -> [T] {
     var result: [T] = []
     result.reserveCapacity(count)
 
     for i in 0..<count {
-        let element = unmarshalElement(buffer, offset + i * elementSize)
+        let element = try unmarshalElement(buffer, offset + i * elementSize)
         result.append(element)
     }
 
@@ -219,6 +219,23 @@ public func unmarshal_struct_array<T>(
 
 
 // MARK: - Optional Marshalling
+
+/// Writes an optional value with the wire size and alignment of its wrapped type.
+public func marshal_optional_value<T>(
+    buffer: FlatBuffer,
+    offset: Int,
+    value: T?,
+    valueSize: Int,
+    valueAlignment: Int,
+    marshalValue: (FlatBuffer, Int, T) -> Void
+) {
+    guard let value else {
+        buffer.storeBytes(of: UInt32(0), toByteOffset: offset, as: UInt32.self)
+        return
+    }
+    let dataOffset = _alloc1(buffer: buffer, flatOffset: offset, elementSize: valueSize, align: valueAlignment)
+    marshalValue(buffer, dataOffset, value)
+}
 
 /// Encodes an optional plain value (`name?: T`) that is present. Used by generated code.
 public func marshal_optional_fundamental<T>(buffer: FlatBuffer, offset: Int, value: T) {
@@ -261,15 +278,15 @@ public func unmarshal_optional_fundamental<T>(buffer: UnsafeRawPointer, offset: 
 public func unmarshal_optional_struct<T>(
     buffer: UnsafeRawPointer,
     offset: Int,
-    unmarshalFunc: (UnsafeRawPointer, Int) -> T
-) -> T? {
+    unmarshalFunc: (UnsafeRawPointer, Int) throws -> T
+) rethrows -> T? {
     // Read the relative offset
     let relativeOffset = buffer.load(fromByteOffset: offset, as: UInt32.self)
     guard relativeOffset != 0 else { return nil }
     
     // Calculate absolute offset and unmarshal
     let dataOffset = offset + Int(relativeOffset)
-    return unmarshalFunc(buffer, dataOffset)
+    return try unmarshalFunc(buffer, dataOffset)
 }
 
 

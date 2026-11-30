@@ -10,10 +10,35 @@
 #include <iostream>
 #include <fstream>
 #include <set>
+#include <stdexcept>
 
 namespace npidl::builders {
 
 namespace {
+std::tuple<int, int> get_wire_layout(AstTypeDecl* type)
+{
+  switch (type->id) {
+  case FieldType::Alias:
+    return get_wire_layout(calias(type)->get_real_type());
+  case FieldType::Array:
+  case FieldType::Vector:
+  case FieldType::Optional:
+    get_wire_layout(cwt(type)->type);
+    break;
+  case FieldType::Variant:
+    if (cvar(type)->name.empty())
+      throw std::runtime_error("Swift requires a named variant in a container or stream; declare it with alias");
+    break;
+  case FieldType::Void:
+  case FieldType::Interface:
+  case FieldType::Stream:
+    throw std::runtime_error("Swift wire values require a data type; void, interfaces and streams cannot be elements");
+  default:
+    break;
+  }
+  return get_type_size_align(type);
+}
+
 bool is_integral(TokenId id)
 {
   return id == TokenId::Int8 || id == TokenId::UInt8 ||
@@ -44,11 +69,6 @@ std::string make_safety_check_name(AstStructDecl* s) {
   return name;
 }
 } // anonymous namespace
-
-static std::string make_unique_variable_name(const std::string& base) {
-  static int counter = 0;
-  return base + std::to_string(counter++);
-}
 
 SwiftBuilder::SwiftBuilder(Context* ctx, std::filesystem::path out_dir)
     : Builder(ctx)
@@ -156,12 +176,10 @@ void SwiftBuilder::emit_type(AstTypeDecl* type, std::ostream& os)
     os << "NPRPCObject";
     break;
   case FieldType::Alias:
-    // In Swift, don't prefix with namespace if it's in the same module
-    os << swift_type_name(calias(type)->name);
+    os << ns(calias(type)->nm) << swift_type_name(calias(type)->name);
     break;
   case FieldType::Enum:
-    // In Swift, don't prefix with namespace if it's in the same module
-    os << swift_type_name(cenum(type)->name);
+    os << ns(cenum(type)->nm) << swift_type_name(cenum(type)->name);
     break;
   case FieldType::Optional:
     emit_type(cwt(type)->type, os);
@@ -174,7 +192,9 @@ void SwiftBuilder::emit_type(AstTypeDecl* type, std::ostream& os)
     os << ", Error>";
     break;
   case FieldType::Variant:
-    os << swift_type_name(cvar(type)->name);
+    if (!cvar(type)->nm)
+      throw std::runtime_error("Swift requires a named variant in a container or stream; declare it with alias");
+    os << ns(cvar(type)->nm) << swift_type_name(cvar(type)->name);
     break;
   case FieldType::Fd:
     // In the generated argument structs: the index into the message's
@@ -253,7 +273,7 @@ int SwiftBuilder::estimate_stream_initial_payload_capacity(AstTypeDecl* type) co
   case FieldType::Fundamental:
     return get_fundamental_size(cft(type)->token_id);
   case FieldType::Enum:
-    return sizeof(int32_t);
+    return get_fundamental_size(cenum(type)->token_id);
   case FieldType::String:
     return 128;
   case FieldType::Struct:
@@ -265,100 +285,26 @@ int SwiftBuilder::estimate_stream_initial_payload_capacity(AstTypeDecl* type) co
 
 void SwiftBuilder::emit_stream_serializer(AstTypeDecl* type, std::ostream& os)
 {
-  if (type->id == FieldType::Alias) {
-    emit_stream_serializer(calias(type)->get_real_type(), os);
-    return;
-  }
-
-  switch (type->id) {
-  case FieldType::Fundamental:
-    os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-    emit_type(type, os);
-    os << ") in NPRPC.marshal_stream_fundamental(buffer: buffer, offset: offset, value: value) }";
-    break;
-  case FieldType::Enum:
-    os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-    emit_type(type, os);
-    os << ") in NPRPC.marshal_stream_fundamental(buffer: buffer, offset: offset, value: value.rawValue) }";
-    break;
-  case FieldType::String:
-    os << "{ (buffer: FlatBuffer, offset: Int, value: String) in NPRPC.marshal_stream_string(buffer: buffer, offset: offset, value: value) }";
-    break;
-  case FieldType::Vector: {
-    auto* element = cwt(type)->type;
-    if (element->id == FieldType::Alias)
-      element = calias(element)->get_real_type();
-    if (element->id == FieldType::Fundamental) {
-      os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-      emit_type(type, os);
-      os << ") in NPRPC.marshal_stream_fundamental_vector(buffer: buffer, offset: offset, value: value) }";
-      break;
-    }
-    if (element->id == FieldType::Struct) {
-      auto* s = cflat(element);
-      os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-      emit_type(type, os);
-      os << ") in NPRPC.marshal_stream_struct(buffer: buffer, offset: offset, rootSize: 8, value: value) { buf, off, elems in NPRPC.marshal_struct_vector(buffer: buf, offset: off, vector: elems, elementSize: "
-         << s->size << ", elementAlignment: " << s->align
-         << ") { eb, eo, elem in marshal_" << s->name
-         << "(buffer: eb, offset: eo, data: elem) } } }";
-      break;
-    }
-    assert(false && "Unsupported Swift stream vector serializer type");
-  }
-  case FieldType::Array: {
-    auto* element = cwt(type)->type;
-    auto* arr = car(type);
-    if (element->id == FieldType::Alias)
-      element = calias(element)->get_real_type();
-    if (element->id == FieldType::Fundamental) {
-      os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-      emit_type(type, os);
-      os << ") in precondition(value.count == " << arr->length
-         << ", \"Invalid fixed array length\"); NPRPC.marshal_stream_struct(buffer: buffer, offset: offset, rootSize: "
-         << arr->length * get_fundamental_size(cft(element)->token_id)
-         << ", extraCapacity: 0, value: value) { buf, off, elems in NPRPC.marshal_fundamental_array(buffer: buf, offset: off, array: elems, count: "
-         << arr->length << ") } }";
-      break;
-    }
-    if (element->id == FieldType::Struct) {
-      auto* s = cflat(element);
-      os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-      emit_type(type, os);
-      os << ") in precondition(value.count == " << arr->length
-         << ", \"Invalid fixed array length\"); NPRPC.marshal_stream_struct(buffer: buffer, offset: offset, rootSize: "
-         << arr->length * s->size
-         << ", extraCapacity: 0, value: value) { buf, off, elems in for i in 0..<" << arr->length
-         << " { marshal_" << s->name << "(buffer: buf, offset: off + i * " << s->size
-         << ", data: elems[i]) } } }";
-      break;
-    }
-    assert(false && "Unsupported Swift stream array serializer type");
-  }
-  case FieldType::Struct: {
-    auto* s = cflat(type);
-    os << "{ (buffer: FlatBuffer, offset: Int, value: ";
-    emit_type(type, os);
-    os << ") in NPRPC.marshal_stream_struct(buffer: buffer, offset: offset, rootSize: "
-       << s->size
-       << ", value: value) { buf, off, elem in marshal_"
-       << s->name << "(buffer: buf, offset: off, data: elem) } }";
-    break;
-  }
-  default:
-    assert(false && "Unsupported Swift stream serializer type");
-  }
+  os << "{ (buffer: FlatBuffer, offset: Int, value: ";
+  const auto [size, alignment] = get_wire_layout(type);
+  emit_type(type, os);
+  os << ") in NPRPC.marshal_stream_struct(buffer: buffer, offset: offset, rootSize: "
+     << size;
+  if (is_fundamental(type))
+    os << ", extraCapacity: 0";
+  os << ", value: value) { buf, off, item in ";
+  emit_wire_marshal(type, os, "buf", "off", "item");
+  os << " } }";
 }
 
 void SwiftBuilder::emit_stream_deserializer(AstTypeDecl* type,
                                             const std::string& endpoint_expr,
                                             std::ostream& os)
 {
-  if (type->id == FieldType::Alias) {
-    emit_stream_deserializer(calias(type)->get_real_type(), endpoint_expr, os);
-    return;
-  }
+  if (type->id == FieldType::Alias)
+    type = calias(type)->get_real_type();
 
+  get_wire_layout(type);
   auto it = std::find(payload_safety_types_.begin(), payload_safety_types_.end(), type);
   const auto check_index = std::distance(payload_safety_types_.begin(), it);
   if (it == payload_safety_types_.end())
@@ -367,80 +313,171 @@ void SwiftBuilder::emit_stream_deserializer(AstTypeDecl* type,
      << "guard check_payload_" << check_index
      << "(buffer: data, bufferSize: size, offset: 0) else { "
      << "throw NPRPC.BufferError(message: \"Invalid stream payload (malformed data or incompatible IDL contract)\") }; return ";
+  emit_wire_unmarshal(type, os, "data", "0", endpoint_expr);
+  os << " }";
+}
 
+void SwiftBuilder::emit_wire_marshal(AstTypeDecl* type, std::ostream& os,
+                                    std::string_view buffer, std::string_view offset,
+                                    std::string_view value)
+{
   switch (type->id) {
+  case FieldType::Alias:
+    emit_wire_marshal(calias(type)->get_real_type(), os, buffer, offset, value);
+    break;
   case FieldType::Fundamental:
-    os << "data.load(as: ";
-    emit_type(type, os);
+  case FieldType::Enum:
+    os << buffer << ".storeBytes(of: " << value;
+    if (type->id == FieldType::Enum)
+      os << ".rawValue";
+    os << ", toByteOffset: " << offset << ", as: ";
+    emit_fundamental_type(type->id == FieldType::Enum ? cenum(type)->token_id : cft(type)->token_id, os);
     os << ".self)";
     break;
-  case FieldType::Enum:
-
-    emit_type(type, os);
-    os << "(rawValue: data.load(as: ";
-    emit_fundamental_type(cenum(type)->token_id, os);
-    os << ".self))!";
-    break;
   case FieldType::String:
-    os << "NPRPC.unmarshal_string(buffer: data, offset: 0)";
+    os << "NPRPC.marshal_string(buffer: " << buffer << ", offset: " << offset << ", string: " << value << ")";
+    break;
+  case FieldType::Struct:
+    os << ns(cflat(type)->nm) << "marshal_" << cflat(type)->name << "(buffer: "
+       << buffer << ", offset: " << offset << ", data: " << value << ")";
+    break;
+  case FieldType::Variant:
+    os << ns(cvar(type)->nm) << "marshal_" << cvar(type)->name << "(buffer: "
+       << buffer << ", offset: " << offset << ", data: " << value << ")";
+    break;
+  case FieldType::Object:
+    os << "detail.marshal_ObjectId(buffer: " << buffer << ", offset: " << offset << ", data: " << value << ".data)";
     break;
   case FieldType::Vector: {
-    auto* element = cwt(type)->type;
-    if (element->id == FieldType::Alias)
-      element = calias(element)->get_real_type();
+    auto* element = cwt(type)->real_type();
     if (element->id == FieldType::Fundamental) {
-      os << "NPRPC.unmarshal_stream_fundamental_vector(data: data) as ";
-      emit_type(type, os);
-
-      break;
+      os << "NPRPC.marshal_fundamental_vector(buffer: " << buffer << ", offset: " << offset << ", vector: " << value << ")";
+    } else if (element->id == FieldType::String) {
+      os << "NPRPC.marshal_string_vector(buffer: " << buffer << ", offset: " << offset << ", vector: " << value << ")";
+    } else {
+      const auto [size, alignment] = get_wire_layout(element);
+      os << "NPRPC.marshal_struct_vector(buffer: " << buffer << ", offset: " << offset
+         << ", vector: " << value << ", elementSize: " << size << ", elementAlignment: "
+         << alignment << ") { buf, off, item in ";
+      emit_wire_marshal(element, os, "buf", "off", "item");
+      os << " }";
     }
-    if (element->id == FieldType::Struct) {
-      auto* s = cflat(element);
-      os << "NPRPC.unmarshal_struct_vector(buffer: data, offset: 0, elementSize: "
-         << s->size << ") { buf, off in unmarshal_" << s->name
-         << "(buffer: buf, offset: off) }";
-      break;
-    }
-    assert(false && "Unsupported Swift stream vector deserializer type");
+    break;
   }
   case FieldType::Array: {
-    auto* element = cwt(type)->type;
-    auto* arr = car(type);
-    if (element->id == FieldType::Alias)
-      element = calias(element)->get_real_type();
-    if (element->id == FieldType::Fundamental) {
-      os << "NPRPC.unmarshal_fundamental_array(buffer: data, offset: 0, count: "
-         << arr->length << ") as ";
-      emit_type(type, os);
-
-      break;
-    }
-    if (element->id == FieldType::Struct) {
-      auto* s = cflat(element);
-      os << "(0..<" << arr->length
-         << ").map { i in unmarshal_" << s->name << "(buffer: data, offset: i * " << s->size
-         << ") }";
-      break;
-    }
-    assert(false && "Unsupported Swift stream array deserializer type");
+    auto* array = car(type);
+    os << "precondition(" << value << ".count == " << array->length << ", \"Invalid fixed array length\"); ";
+    emit_array_marshal(array, os, buffer, offset, value, std::to_string(array->length));
+    break;
   }
-  case FieldType::Struct: {
-    auto* s = cflat(type);
-    const bool needs_endpoint = contains_object(type);
-
-    if (needs_endpoint) {
-      os << "try unmarshal_" << s->name << "(buffer: data, offset: 0, endpoint: "
-         << endpoint_expr << ")";
-    } else {
-      os << "unmarshal_" << s->name << "(buffer: data, offset: 0)";
-    }
-
+  case FieldType::Optional: {
+    auto* element = cwt(type)->type;
+    const auto [size, alignment] = get_wire_layout(element);
+    os << "NPRPC.marshal_optional_value(buffer: " << buffer << ", offset: " << offset
+       << ", value: " << value << ", valueSize: " << size << ", valueAlignment: "
+       << alignment << ") { buf, off, item in ";
+    emit_wire_marshal(element, os, "buf", "off", "item");
+    os << " }";
     break;
   }
   default:
-    assert(false && "Unsupported Swift stream deserializer type");
+    throw std::runtime_error("Unsupported Swift wire type for marshalling");
   }
-  os << " }";
+}
+
+void SwiftBuilder::emit_array_marshal(AstArrayDecl* array, std::ostream& os,
+                                     std::string_view buffer, std::string_view offset,
+                                     std::string_view value, std::string_view count)
+{
+  auto* element = array->real_type();
+  if (element->id == FieldType::Fundamental) {
+    os << "NPRPC.marshal_fundamental_array(buffer: " << buffer << ", offset: " << offset
+       << ", array: " << value << ", count: " << count << ")";
+  } else {
+    const auto [size, alignment] = get_wire_layout(element);
+    os << "NPRPC.marshal_struct_array(buffer: " << buffer << ", offset: " << offset
+       << ", array: " << value << ", count: " << count << ", elementSize: " << size
+       << ") { buf, off, item in ";
+    emit_wire_marshal(element, os, "buf", "off", "item");
+    os << " }";
+  }
+}
+
+void SwiftBuilder::emit_wire_unmarshal(AstTypeDecl* type, std::ostream& os,
+                                      std::string_view buffer, std::string_view offset,
+                                      std::string_view endpoint)
+{
+  if (type->id == FieldType::Alias)
+    type = calias(type)->get_real_type();
+
+  const bool has_objects = contains_object(type);
+  if (has_objects)
+    os << "try ";
+
+  switch (type->id) {
+  case FieldType::Fundamental:
+  case FieldType::Enum: {
+    if (type->id == FieldType::Enum)
+      os << ns(cenum(type)->nm) << cenum(type)->name << "(rawValue: ";
+    os << buffer << ".load(fromByteOffset: " << offset << ", as: ";
+    emit_fundamental_type(type->id == FieldType::Enum ? cenum(type)->token_id : cft(type)->token_id, os);
+    os << ".self)";
+    if (type->id == FieldType::Enum)
+      os << ")!";
+    break;
+  }
+  case FieldType::String:
+    os << "NPRPC.unmarshal_string(buffer: " << buffer << ", offset: " << offset << ")";
+    break;
+  case FieldType::Struct:
+  case FieldType::Variant: {
+    if (type->id == FieldType::Struct)
+      os << ns(cflat(type)->nm) << "unmarshal_" << cflat(type)->name;
+    else
+      os << ns(cvar(type)->nm) << "unmarshal_" << cvar(type)->name;
+    os << "(buffer: " << buffer << ", offset: " << offset;
+    if (has_objects)
+      os << ", endpoint: " << endpoint;
+    os << ")";
+    break;
+  }
+  case FieldType::Object:
+    os << "NPRPC.unmarshal_object_proxy(buffer: " << buffer << ", offset: " << offset
+       << ", endpoint: " << endpoint << ")";
+    break;
+  case FieldType::Vector:
+  case FieldType::Array: {
+    auto* element = cwt(type)->real_type();
+    const bool is_vector = type->id == FieldType::Vector;
+    if (element->id == FieldType::Fundamental) {
+      os << "NPRPC.unmarshal_fundamental_" << (is_vector ? "vector" : "array")
+         << "(buffer: " << buffer << ", offset: " << offset;
+      if (!is_vector)
+        os << ", count: " << car(type)->length;
+      os << ") as ";
+      emit_type(type, os);
+    } else if (is_vector && element->id == FieldType::String) {
+      os << "NPRPC.unmarshal_string_vector(buffer: " << buffer << ", offset: " << offset << ")";
+    } else {
+      const auto [size, alignment] = get_wire_layout(element);
+      os << "NPRPC.unmarshal_struct_" << (is_vector ? "vector" : "array")
+         << "(buffer: " << buffer << ", offset: " << offset;
+      if (!is_vector)
+        os << ", count: " << car(type)->length;
+      os << ", elementSize: " << size << ") { buf, off in ";
+      emit_wire_unmarshal(element, os, "buf", "off", endpoint);
+      os << " }";
+    }
+    break;
+  }
+  case FieldType::Optional:
+    os << "NPRPC.unmarshal_optional_struct(buffer: " << buffer << ", offset: " << offset << ") { buf, off in ";
+    emit_wire_unmarshal(cwt(type)->type, os, "buf", "off", endpoint);
+    os << " }";
+    break;
+  default:
+    throw std::runtime_error("Unsupported Swift wire type for unmarshalling");
+  }
 }
 
 void SwiftBuilder::emit_constant(const std::string& name, AstNumber* number)
@@ -667,84 +704,45 @@ void SwiftBuilder::emit_variant(AstVariantDecl* v)
   }
   out << eb() << "\n";
 
-  // Marshal function
-  // Wire layout: UInt32 discriminant (offset+0) + UInt32 arm_offset (offset+4)
-  out << "\n// MARK: - Marshal " << type_name << "\n";
-  out << bl() << "public func marshal_" << v->name
+  const char* static_kw = v->nm->is_root(*ctx_) ? "" : "static ";
+  const bool has_objects = contains_object(v);
+
+  // Wire layout: UInt32 discriminant followed by a relative arm offset.
+  out << "\n" << bl() << "public " << static_kw << "func marshal_" << v->name
       << "(buffer: FlatBuffer, offset: Int, data: " << type_name << ") " << bb();
   out << bl() << "switch data " << bb();
   for (size_t i = 0; i < v->arms.size(); ++i) {
-    auto& arm = v->arms[i];
-    auto* atype = arm.type;
-    if (atype->id == FieldType::Alias)
-      atype = calias(atype)->get_real_type();
-
+    const auto& arm = v->arms[i];
+    const auto [size, alignment] = get_wire_layout(arm.type);
     out << bl() << "case ." << arm.name << "(let value):\n" << bb(false);
     out << bl() << "buffer.storeBytes(of: UInt32(" << i
         << "), toByteOffset: offset, as: UInt32.self)\n";
-
-    switch (atype->id) {
-    case FieldType::Struct: {
-      auto* s = cflat(atype);
-      out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + 4, value: value) { buf, off in\n"
-          << bb(false)
-          << bl() << "marshal_" << s->name << "(buffer: buf, offset: off, data: value)\n"
-          << eb();
-      break;
-    }
-    case FieldType::String:
-      out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + 4, value: value) { buf, off in\n"
-          << bb(false)
-          << bl() << "NPRPC.marshal_string(buffer: buf, offset: off, string: value)\n"
-          << eb();
-      break;
-    default: {
-      auto [sz, al] = get_type_size_align(atype);
-      out << bl() << "let __arm = buffer.size\n"
-          << bl() << "buffer.grow(by: " << sz << ")\n"
-          << bl() << "buffer.storeBytes(of: UInt32(__arm), toByteOffset: offset + 4, as: UInt32.self)\n";
-      break;
-    }
-    }
-    out << eb(false);
+    out << bl() << "NPRPC.marshal_optional_value(buffer: buffer, offset: offset + 4, value: Optional.some(value), valueSize: "
+        << size << ", valueAlignment: " << alignment << ") { buf, off, item in ";
+    emit_wire_marshal(arm.type, out, "buf", "off", "item");
+    out << " }\n" << eb(false);
   }
-  out << eb(); // switch
-  out << eb() << "\n"; // function
+  out << eb() << eb() << "\n";
 
-  // Unmarshal function
-  out << "\n// MARK: - Unmarshal " << type_name << "\n";
-  out << bl() << "public func unmarshal_" << v->name
-      << "(buffer: UnsafeRawPointer, offset: Int) -> " << type_name << " " << bb();
+  out << "\n" << bl() << "public " << static_kw << "func unmarshal_" << v->name
+      << "(buffer: UnsafeRawPointer, offset: Int";
+  if (has_objects)
+    out << ", endpoint: NPRPCEndpoint";
+  out << ")" << (has_objects ? " throws" : "") << " -> " << type_name << " " << bb();
   out << bl() << "let kind = buffer.load(fromByteOffset: offset, as: UInt32.self)\n";
-  out << bl() << "let arm_offset = (offset + 4) + Int(buffer.load(fromByteOffset: offset + 4, as: UInt32.self))\n";
+  out << bl() << "let armOffset = offset + 4 + Int(buffer.load(fromByteOffset: offset + 4, as: UInt32.self))\n";
   out << bl() << "switch kind " << bb();
   for (size_t i = 0; i < v->arms.size(); ++i) {
-    auto& arm = v->arms[i];
-    auto* atype = arm.type;
-    if (atype->id == FieldType::Alias)
-      atype = calias(atype)->get_real_type();
-
-    out << bl() << "case " << i << ":\n" << bb(false);
-    out << bl() << "return ." << arm.name << "(";
-    switch (atype->id) {
-    case FieldType::Struct:
-      out << "unmarshal_" << cflat(atype)->name << "(buffer: buffer, offset: arm_offset)";
-      break;
-    case FieldType::String:
-      out << "NPRPC.unmarshal_string(buffer: buffer, offset: arm_offset)";
-      break;
-    default:
-      out << "buffer.load(fromByteOffset: arm_offset, as: UInt8.self) /* TODO: correct type */";
-      break;
-    }
-    out << ")\n";
-    out << eb(false);
+    const auto& arm = v->arms[i];
+    out << bl() << "case " << i << ":\n" << bb(false)
+        << bl() << "return ." << arm.name << "(";
+    emit_wire_unmarshal(arm.type, out, "buffer", "armOffset", "endpoint");
+    out << ")\n" << eb(false);
   }
   out << bl() << "default:\n" << bb(false)
       << bl() << "fatalError(\"Invalid variant discriminant: \\(kind)\")\n"
       << eb(false);
-  out << eb(); // switch
-  out << eb() << "\n"; // function
+  out << eb() << eb() << "\n";
 }
 
 void SwiftBuilder::emit_protocol(AstInterfaceDecl* ifs)
@@ -2085,167 +2083,28 @@ void SwiftBuilder::emit_interface(AstInterfaceDecl* ifs)
 
 void SwiftBuilder::emit_field_marshal(AstFieldDecl* f, int& offset, const std::string& data_name)
 {
-  const std::string field_access = data_name + "." + f->name;
+  auto* type = f->type->id == FieldType::Alias ? calias(f->type)->get_real_type() : f->type;
+  const auto [size, alignment] = get_wire_layout(type);
+  const auto field_offset = "offset + " + std::to_string(align_offset(alignment, offset, size));
+  const auto value = data_name + "." + f->name;
 
-  switch (f->type->id) {
-  case FieldType::Fundamental: {
-    const auto token = cft(f->type)->token_id;
-    const int size = get_fundamental_size(token);
-    const int field_offset = align_offset(size, offset, size);
-
-    out << bl() << "buffer.storeBytes(of: " << field_access << ", toByteOffset: offset + " << field_offset << ", as: ";
-    emit_fundamental_type(token, out);
-    out << ".self)\n";
-    break;
-  }
-  case FieldType::Enum: {
-    const int size = get_fundamental_size(cenum(f->type)->token_id);
-    const int field_offset = align_offset(size, offset, size);
-    out << bl() << "buffer.storeBytes(of: " << field_access << ".rawValue, toByteOffset: offset + " << field_offset << ", as: ";
-    emit_fundamental_type(cenum(f->type)->token_id, out);
-    out << ".self)\n";
-    break;
-  }
-  case FieldType::String: {
-    const int field_offset = align_offset(4, offset, 8);  // ptr + length
-    out << bl() << "NPRPC.marshal_string(buffer: buffer, offset: offset + " << field_offset << ", string: " << field_access << ")\n";
-    break;
-  }
-  case FieldType::Struct: {
-    auto nested = cflat(f->type);
-    const int field_offset = align_offset(nested->align, offset, nested->size);
-    out << bl() << "marshal_" << nested->name << "(buffer: buffer, offset: offset + " << field_offset << ", data: " << field_access << ")\n";
-    break;
-  }
-  case FieldType::Fd: {
-    // The index of a descriptor the proxy or dispatch attached.
-    const int field_offset = align_offset(4, offset, 4);
-    out << bl() << "buffer.storeBytes(of: " << field_access << ", toByteOffset: offset + " << field_offset << ", as: UInt32.self)\n";
-    break;
-  }
-  case FieldType::Object: {
-    const int field_offset = align_offset(align_of_object, offset, size_of_object);
-    out << bl() << "detail.marshal_ObjectId(buffer: buffer, offset: offset + " << field_offset << ", data: " << field_access << ".data)\n";
-    break;
-  }
-  case FieldType::Array: {
-    auto wt = cwt(f->type)->real_type();
-    auto arr = static_cast<AstArrayDecl*>(f->type);
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    auto [ut_size, ut_align] = get_type_size_align(wt);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    // Check array size and warn if mismatch, then copy only what fits
-    out << bl() << "if " << field_access << ".count != " << arr->length << " {\n" << bb(false);
-    out << bl() << "print(\"Warning: Array field '" << f->name << "' has invalid size: expected " << arr->length << ", got \\(" << field_access << ".count). Copying only \\(min(" << field_access << ".count, " << arr->length << ")) elements.\")\n";
+  if (type->id == FieldType::Fd) {
+    out << bl() << "buffer.storeBytes(of: " << value << ", toByteOffset: " << field_offset << ", as: UInt32.self)\n";
+  } else if (type->id == FieldType::Array) {
+    const auto length = car(type)->length;
+    out << bl() << "if " << value << ".count != " << length << " {\n" << bb(false);
+    out << bl() << "print(\"Warning: Array field '" << f->name << "' has invalid size: expected "
+        << length << ", got \\(" << value << ".count). Copying only \\(min(" << value << ".count, "
+        << length << ")) elements.\")\n";
     out << eb();
-    const std::string count_name = make_unique_variable_name("actualCount");
-    out << bl() << "let " << count_name << " = min(" << field_access << ".count, " << arr->length << ")\n";
-
-    if (is_fundamental(wt)) {
-      out << bl() << "NPRPC.marshal_fundamental_array(buffer: buffer, offset: offset + " << field_offset << ", array: " << field_access << ", count: " << count_name << ")\n";
-    } else if (wt->id == FieldType::String) {
-      out << bl() << "NPRPC.marshal_string_array(buffer: buffer, offset: offset + " << field_offset << ", stringArray: " << field_access << ", count: " << count_name << ")\n";
-    } else {
-      auto flat_struct = cflat(wt);
-      std::string type_name = flat_struct ? flat_struct->name : "<unknown>";
-      out << bl() << "for i in 0..<" << count_name << " " << bb();
-      out << bl() << "marshal_" << type_name << "(buffer: buffer, offset: offset + " << field_offset << " + i * " << ut_size << ", data: " << field_access << "[i])\n";
-      out << eb();
-    }
-    break;
-  }
-  case FieldType::Vector: {
-    auto wt = cwt(f->type)->real_type();
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    auto [ut_size, ut_align] = get_type_size_align(wt);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    if (is_fundamental(wt)) {
-      out << bl() << "NPRPC.marshal_fundamental_vector(buffer: buffer, offset: offset + " << field_offset << ", vector: " << field_access << ")\n";
-    } else if (wt->id == FieldType::Struct) {
-      auto flat_struct = cflat(wt);
-      std::string type_name = flat_struct ? flat_struct->name : "<unknown>";
-      out << bl() << "NPRPC.marshal_struct_vector(buffer: buffer, offset: offset + " << field_offset << ", vector: " << field_access << ", elementSize: " << ut_size << ", elementAlignment: " << ut_align << ") { buf, off, elem in\n";
-      out << bl() << "  marshal_" << type_name << "(buffer: buf, offset: off, data: elem)\n";
-      out << bl() << "}\n";
-    } else if (wt->id == FieldType::Variant) {
-      // Each element is the variant's 8-byte slot (discriminant + arm offset),
-      // so the struct vector's layout and the variant's own marshal do it.
-      out << bl() << "NPRPC.marshal_struct_vector(buffer: buffer, offset: offset + " << field_offset << ", vector: " << field_access << ", elementSize: " << ut_size << ", elementAlignment: " << ut_align << ") { buf, off, elem in\n";
-      out << bl() << "  marshal_" << cvar(wt)->name << "(buffer: buf, offset: off, data: elem)\n";
-      out << bl() << "}\n";
-    } else if (wt->id == FieldType::String) {
-      out << bl() << "NPRPC.marshal_string_vector(buffer: buffer, offset: offset + " << field_offset << ", vector: " << field_access << ")\n";
-    } else {
-      throw std::runtime_error("Not yet supported vector element type for marshalling: " + std::to_string(static_cast<int>(wt->id)));
-    }
-    break;
-  }
-  case FieldType::Optional: {
-    auto wt = cwt(f->type)->real_type();
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    out << bl() << "if let value = " << field_access << " {\n" << bb(false);
-
-    if (wt->id == FieldType::Fundamental) {
-      out << bl() << "NPRPC.marshal_optional_fundamental(buffer: buffer, offset: offset + " << field_offset << ", value: value)\n";
-    } else if (wt->id == FieldType::Struct) {
-      auto flat_struct = cflat(wt);
-      out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ", value: value) { buf, off in\n";
-      out << bb(false);
-      out << bl() << "marshal_" << flat_struct->name << "(buffer: buf, offset: off, data: value)\n";
-      out << eb();
-    } else if (wt->id == FieldType::String) {
-      out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ", value: value) { buf, off in\n";
-      out << bb(false);
-      out << bl() << "NPRPC.marshal_string(buffer: buf, offset: off, string: value)\n";
-      out << eb();
-    } else if (wt->id == FieldType::Enum) {
-      out << bl() << "NPRPC.marshal_optional_fundamental(buffer: buffer, offset: offset + " << field_offset << ", value: value.rawValue)\n";
-    } else if (wt->id == FieldType::Vector || wt->id == FieldType::Array) {
-      const std::string container_type = (wt->id == FieldType::Vector) ? "vector" : "array";
-      auto real_elem_type = cwt(wt)->real_type();
-      auto [ut_size, ut_align] = get_type_size_align(real_elem_type);
-      if (is_fundamental(real_elem_type)) {
-        out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ", value: value) { buf, off in\n";
-        out << bb(false);
-        out << bl() << "NPRPC.marshal_fundamental_" << container_type << "(buffer: buf, offset: off, " << container_type << ": value)\n";
-        out << eb();
-      } else if (real_elem_type->id == FieldType::Struct) {
-        out << bl() << "NPRPC.marshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ", value: value) { buf, off in\n";
-        out << bb(false);
-        out << bl() << "NPRPC.marshal_struct_" << container_type << "(buffer: buf, offset: off, " << container_type << ": value, elementSize: " << ut_size << ", elementAlignment: " << ut_align << ") { eb, eo, elem in\n";
-        out << bl() << "marshal_" << cflat(real_elem_type)->name << "(buffer: eb, offset: eo, data: elem)\n";
-        out << eb();
-      } else {
-        out << bl() << "// TODO: Optional vector/array of complex type\n";
-      }
-    } else {
-      out << bl() << "// TODO: Optional of type " << static_cast<int>(wt->id) << "\n";
-    }
-    out << eb(false) << bl() << "} else {\n" << bb(false);
-    out << bl() << "buffer.storeBytes(of: UInt32(0), toByteOffset: offset + " << field_offset << ", as: UInt32.self)\n";
-    out << eb();
-    break;
-  }
-  case FieldType::Alias: {
-    auto real_type = calias(f->type)->get_real_type();
-    auto temp_field = *f;
-    temp_field.type = real_type;
-    emit_field_marshal(&temp_field, offset, data_name);
-    return;
-  }
-  case FieldType::Variant: {
-    auto* v = cvar(f->type);
-    const int field_offset = align_offset(4, offset, 8);
-    out << bl() << "marshal_" << v->name << "(buffer: buffer, offset: offset + "
-        << field_offset << ", data: " << field_access << ")\n";
-    break;
-  }
-  default:
-    out << bb() << "// TODO: marshal field " << f->name << " (type " << static_cast<int>(f->type->id) << ")\n";
+    const auto count = "min(" + value + ".count, " + std::to_string(length) + ")";
+    out << bl();
+    emit_array_marshal(car(type), out, "buffer", field_offset, value, count);
+    out << "\n";
+  } else {
+    out << bl();
+    emit_wire_marshal(type, out, "buffer", field_offset, value);
+    out << "\n";
   }
 }
 
@@ -2279,162 +2138,16 @@ void SwiftBuilder::emit_marshal_function(AstStructDecl* s)
   out << eb();
 }
 
-void SwiftBuilder::emit_field_unmarshal(AstFieldDecl* f, int& offset, const std::string& result_name, bool has_endpoint)
+void SwiftBuilder::emit_field_unmarshal(AstFieldDecl* f, int& offset, const std::string& result_name)
 {
-  const std::string field_name = result_name + "." + f->name;
-
-  switch (f->type->id) {
-  case FieldType::Fundamental: {
-    const auto token = cft(f->type)->token_id;
-    const int size = get_fundamental_size(token);
-    const int field_offset = align_offset(size, offset, size);
-
-    out << bl() << field_name << " = buffer.load(fromByteOffset: offset + " << field_offset << ", as: ";
-    emit_fundamental_type(token, out);
-    out << ".self)\n";
-    break;
-  }
-  case FieldType::Enum: {
-    const int size = get_fundamental_size(cenum(f->type)->token_id);
-    const int field_offset = align_offset(size, offset, size);
-    out << bl() << field_name << " = " << cenum(f->type)->name << "(rawValue: buffer.load(fromByteOffset: offset + " << field_offset << ", as: ";
-    emit_fundamental_type(cenum(f->type)->token_id, out);
-    out << ".self))!\n";
-    break;
-  }
-  case FieldType::String: {
-    const int field_offset = align_offset(4, offset, 8);
-    out << bl() << field_name << " = NPRPC.unmarshal_string(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    break;
-  }
-  case FieldType::Struct: {
-    auto nested = cflat(f->type);
-    const int field_offset = align_offset(nested->align, offset, nested->size);
-    if (has_endpoint && contains_object(f->type)) {
-      out << bl() << field_name << " = try unmarshal_" << nested->name << "(buffer: buffer, offset: offset + " << field_offset << ", endpoint: endpoint)\n";
-    } else {
-      out << bl() << field_name << " = unmarshal_" << nested->name << "(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    }
-    break;
-  }
-  case FieldType::Fd: {
-    const int field_offset = align_offset(4, offset, 4);
-    out << bl() << field_name << " = buffer.load(fromByteOffset: offset + " << field_offset << ", as: UInt32.self)\n";
-    break;
-  }
-  case FieldType::Object: {
-    const int field_offset = align_offset(align_of_object, offset, size_of_object);
-    if (has_endpoint) {
-      out << bl() << field_name << " = try NPRPC.unmarshal_object_proxy(buffer: buffer, offset: offset + " << field_offset << ", endpoint: endpoint)\n";
-    } else {
-      out << bl() << field_name << " = NPRPC.unmarshal_object_id(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    }
-    break;
-  }
-  case FieldType::Array: {
-    auto wt = cwt(f->type)->real_type();
-    auto arr = static_cast<AstArrayDecl*>(f->type);
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    auto [ut_size, ut_align] = get_type_size_align(wt);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    if (is_fundamental(wt)) {
-      out << bl() << field_name << " = NPRPC.unmarshal_fundamental_array(buffer: buffer, offset: offset + " << field_offset << ", count: " << arr->length << ")\n";
-    } else if (wt->id == FieldType::String) {
-      out << bl() << field_name << " = NPRPC.unmarshal_string_array(buffer: buffer, offset: offset + " << field_offset << ", count: " << arr->length << ")\n";
-    } else {
-      out << bl() << field_name << " = (0..<" << arr->length << ").map { i in\n" <<  bb(false);
-      out << bl() << "unmarshal_" << cflat(wt)->name << "(buffer: buffer, offset: offset + " << field_offset << " + i * " << ut_size << ")\n";
-      out << eb();
-    }
-    break;
-  }
-  case FieldType::Vector: {
-    auto wt = cwt(f->type)->real_type();
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    auto [ut_size, ut_align] = get_type_size_align(wt);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    if (is_fundamental(wt)) {
-      out << bl() << field_name << " = NPRPC.unmarshal_fundamental_vector(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    } else if (wt->id == FieldType::String) {
-      out << bl() << field_name << " = NPRPC.unmarshal_string_vector(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    } else if (wt->id == FieldType::Struct || wt->id == FieldType::Variant) {
-      const std::string& element = wt->id == FieldType::Variant
-                                       ? cvar(wt)->name
-                                       : cflat(wt)->name;
-      out << bl() << field_name << " = NPRPC.unmarshal_struct_vector(buffer: buffer, offset: offset + " << field_offset << ", elementSize: " << ut_size << ") { buf, off in\n";
-      out << bl() << "  unmarshal_" << element << "(buffer: buf, offset: off)\n";
-      out << bl() << "}\n";
-    } else {
-      // Was the fall-through for everything, and `cflat` asserts on anything
-      // that is not a struct — a vector of vectors, say.
-      throw std::runtime_error("Not yet supported vector element type for unmarshalling: " + std::to_string(static_cast<int>(wt->id)));
-    }
-    break;
-  }
-  case FieldType::Optional: {
-    auto wt = cwt(f->type)->real_type();
-    auto [v_size, v_align] = get_type_size_align(f->type);
-    const int field_offset = align_offset(v_align, offset, v_size);
-
-    out << bl() << "if buffer.load(fromByteOffset: offset + " << field_offset << ", as: UInt32.self) != 0 {\n" << bb(false);
-    if (wt->id == FieldType::Fundamental) {
-      out << bl() << field_name << " = NPRPC.unmarshal_optional_fundamental(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    } else if (wt->id == FieldType::Struct) {
-      out << bl() << field_name << " = NPRPC.unmarshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ") { buf, off in\n" << bb(false);
-      out << bl() << "return unmarshal_" << cflat(wt)->name << "(buffer: buf, offset: off)\n";
-      out << eb();
-    } else if (wt->id == FieldType::String) {
-      out << bl() << field_name << " = NPRPC.unmarshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ") { buf, off in\n" << bb(false);
-      out << bl() << "NPRPC.unmarshal_string(buffer: buf, offset: off)\n";
-      out << eb();
-    } else if (wt->id == FieldType::Enum) {
-      out << bl() << field_name << " = NPRPC.unmarshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ") { buf, off in\n" << bb(false);
-      out << bl() << cenum(wt)->name << "(rawValue: buf.load(fromByteOffset: off, as: ";
-      emit_fundamental_type(cenum(wt)->token_id, out);
-      out << ".self))!\n" << eb(false) << bl() << "}\n";
-    } else if (wt->id == FieldType::Vector || wt->id == FieldType::Array) {
-      auto real_elem_type = cwt(wt)->real_type();
-      auto [ut_size, ut_align] = get_type_size_align(real_elem_type);
-      if (is_fundamental(real_elem_type)) {
-        out << bl() << field_name << " = NPRPC.unmarshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ") { buf, off in\n" << bb(false);
-        out << bl() << "NPRPC.unmarshal_fundamental_vector(buffer: buf, offset: off)\n";
-        out << eb();
-      } else if (real_elem_type->id == FieldType::Struct) {
-        out << bl() << field_name << " = NPRPC.unmarshal_optional_struct(buffer: buffer, offset: offset + " << field_offset << ") { buf, off in\n" << bb(false);
-        out << bl() << "NPRPC.unmarshal_struct_vector(buffer: buf, offset: off, elementSize: " << ut_size << ") { eb, eo in\n";
-        out << bl() << "unmarshal_" << cflat(real_elem_type)->name << "(buffer: eb, offset: eo)\n";
-        out << eb();
-      } else {
-        out << bl() << "// TODO: Optional vector/array of complex type\n";
-      }
-    } else {
-      out << bl() << "// TODO: Optional of type " << static_cast<int>(wt->id) << "\n";
-    }
-    out << eb(false);
-    out << bl() << "} else {\n" << bb(false);
-    out << bl() << field_name << " = nil\n";
-    out << eb();
-    break;
-  }
-  case FieldType::Alias: {
-    auto real_type = calias(f->type)->get_real_type();
-    auto temp_field = *f;
-    temp_field.type = real_type;
-    emit_field_unmarshal(&temp_field, offset, result_name, has_endpoint);
-    return;
-  }
-  case FieldType::Variant: {
-    auto* v = cvar(f->type);
-    const int field_offset = align_offset(4, offset, 8);
-    out << bl() << field_name << " = unmarshal_" << v->name
-        << "(buffer: buffer, offset: offset + " << field_offset << ")\n";
-    break;
-  }
-  default:
-    out << bb() << "// TODO: unmarshal field " << f->name << " (type " << static_cast<int>(f->type->id) << ")\n";
-  }
+  const auto [size, alignment] = get_wire_layout(f->type);
+  const auto field_offset = "offset + " + std::to_string(align_offset(alignment, offset, size));
+  out << bl() << result_name << "." << f->name << " = ";
+  if (f->type->id == FieldType::Fd)
+    out << "buffer.load(fromByteOffset: " << field_offset << ", as: UInt32.self)";
+  else
+    emit_wire_unmarshal(f->type, out, "buffer", field_offset, "endpoint");
+  out << "\n";
 }
 
 void SwiftBuilder::emit_unmarshal_function(AstStructDecl* s)
@@ -2496,7 +2209,7 @@ void SwiftBuilder::emit_unmarshal_function(AstStructDecl* s)
       // Skip __ex_id field for exceptions - it's handled separately
       continue;
     }
-    emit_field_unmarshal(field, current_offset, "result", has_objects);
+    emit_field_unmarshal(field, current_offset, "result");
   }
 
   out << bl() << "return result\n";
@@ -2651,7 +2364,7 @@ void SwiftBuilder::emit_safety_checks_r(AstTypeDecl* type, const std::string& op
   }
 
   case FieldType::Object:
-    emit_safety_checks_r(ctx_->builtin_types_info_.object_id_struct, op, offset, false);
+    emit_safety_checks_r(ctx_->builtin_types_info_.object_id_struct, op, offset, top_type);
     break;
 
   default:

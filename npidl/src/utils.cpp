@@ -327,6 +327,12 @@ bool contains_object(AstTypeDecl* type)
     return contains_object(cwt(type)->real_type());
   case FieldType::Alias:
     return contains_object(calias(type)->type);
+  case FieldType::Variant:
+    for (const auto& arm : cvar(type)->arms) {
+      if (contains_object(arm.type))
+        return true;
+    }
+    return false;
   default:
     return false;
   }

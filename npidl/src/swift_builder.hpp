@@ -45,6 +45,12 @@ private:
                                 const std::string& endpoint_expr,
                                 std::ostream& os);
   int estimate_stream_initial_payload_capacity(AstTypeDecl* type) const;
+  void emit_wire_marshal(AstTypeDecl* type, std::ostream& os, std::string_view buffer,
+                         std::string_view offset, std::string_view value);
+  void emit_array_marshal(AstArrayDecl* array, std::ostream& os, std::string_view buffer,
+                          std::string_view offset, std::string_view value, std::string_view count);
+  void emit_wire_unmarshal(AstTypeDecl* type, std::ostream& os, std::string_view buffer,
+                           std::string_view offset, std::string_view endpoint);
   
   // Struct/Exception generation
   void emit_struct2(AstStructDecl* s, Target target);
@@ -62,7 +68,7 @@ private:
   void emit_marshal_function(AstStructDecl* s);
   void emit_unmarshal_function(AstStructDecl* s);
   void emit_field_marshal(AstFieldDecl* f, int& offset, const std::string& data_name);
-  void emit_field_unmarshal(AstFieldDecl* f, int& offset, const std::string& result_name, bool has_endpoint = false);
+  void emit_field_unmarshal(AstFieldDecl* f, int& offset, const std::string& result_name);
   
   // Safety checks for untrusted input
   void emit_safety_checks();  // Emit all check functions for untrusted interfaces

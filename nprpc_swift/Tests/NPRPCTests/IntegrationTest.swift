@@ -1235,6 +1235,59 @@ final class IntegrationTests: XCTestCase {
         XCTAssertNil(servant.send_receivedMsg?.attachment)
     }
 
+    func testStreamVectorElementTypes() async throws {
+        final class EchoServant: SwiftVectorStreamsServant, @unchecked Sendable {
+            override func echo(stream: NPRPCBidiStream<[StreamVectorElement], [StreamVectorElement]>) async {
+                do {
+                    for try await chunk in stream.reader {
+                        try await stream.writer.write(chunk)
+                    }
+                    stream.writer.close()
+                } catch {
+                    stream.writer.abort()
+                }
+            }
+        }
+
+        let oid = try Self.poa!.activateObject(EchoServant(), flags: .tcp)
+        let object = try XCTUnwrap(NPRPCObject.fromObjectId(oid))
+        let client = try XCTUnwrap(narrow(object, to: SwiftVectorStreams.self))
+        let stream = try client.echo()
+        try await stream.writer.write([])
+        try await stream.writer.write([
+            .colors([.Blue, .Red]),
+            .flags([[true, false], [], [true]]),
+            .pairs([["雪", ""], ["left", "right"]]),
+            .objects([object]),
+            .optionalColor(OptionalEnumPayload(color: .Green)),
+            .optionalColor(OptionalEnumPayload(color: nil)),
+        ])
+        stream.writer.close()
+
+        var chunks: [[StreamVectorElement]] = []
+        for try await chunk in stream.reader {
+            chunks.append(chunk)
+        }
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks.first?.count, 0)
+        let elements = try XCTUnwrap(chunks.last)
+        guard elements.count == 6,
+              case .colors(let colors) = elements[0],
+              case .flags(let flags) = elements[1],
+              case .pairs(let pairs) = elements[2],
+              case .objects(let objects) = elements[3],
+              case .optionalColor(let present) = elements[4],
+              case .optionalColor(let absent) = elements[5] else {
+            return XCTFail("Unexpected vector elements")
+        }
+        XCTAssertEqual(colors, [.Blue, .Red])
+        XCTAssertEqual(flags, [[true, false], [], [true]])
+        XCTAssertEqual(pairs, [["雪", ""], ["left", "right"]])
+        XCTAssertEqual(objects.map(\.objectId), [object.objectId])
+        XCTAssertEqual(present.color, .Green)
+        XCTAssertNil(absent.color)
+    }
+
     // Test streaming RPC methods
     // This tests the full round-trip for server, client, and bidi streams.
     func testStreams() async throws {
@@ -1348,6 +1401,15 @@ final class IntegrationTests: XCTestCase {
                 return AsyncStream { continuation in
                     for i in 0..<count {
                         continuation.yield("item_\(i)")
+                    }
+                    continuation.finish()
+                }
+            }
+
+            override func getStringVectorStream(count: UInt32) -> AsyncStream<[String]> {
+                AsyncStream { continuation in
+                    for i in 0..<count {
+                        continuation.yield(i == 0 ? [] : ["item_\(i)", "", "雪", String(repeating: "x", count: 256)])
                     }
                     continuation.finish()
                 }
@@ -1714,6 +1776,12 @@ final class IntegrationTests: XCTestCase {
             receivedStrings.append(value)
         }
         XCTAssertEqual(receivedStrings, ["item_0", "item_1", "item_2"])
+
+        var receivedStringVectors: [[String]] = []
+        for try await value in try client.getStringVectorStream(count: 2) {
+            receivedStringVectors.append(value)
+        }
+        XCTAssertEqual(receivedStringVectors, [[], ["item_1", "", "雪", String(repeating: "x", count: 256)]])
 
         let binaryStream = try client.getBinaryStream(count: 3)
         var receivedBinaryChunks: [[UInt8]] = []
