@@ -404,9 +404,10 @@ NPRPC_API Rpc* RpcBuilderBase::build()
   if (cfg_->quic_client_tls.ca_file.empty())
     cfg_->quic_client_tls.ca_file = cfg_->ssl_client_self_signed_cert_path;
   set_quic_client_tls(cfg_->quic_client_tls);
+  set_quic_client_server_name(cfg_->quic_client_server_name);
   if (cfg_->quic_port != 0) validate_quic_server_tls();
 #else
-  if (!cfg_->quic_client_tls.ca_file.empty() || !cfg_->quic_client_tls.certificate_file.empty() || !cfg_->quic_client_tls.private_key_file.empty() || !cfg_->quic_client_ca_file.empty())
+  if (!cfg_->quic_client_tls.ca_file.empty() || !cfg_->quic_client_tls.certificate_file.empty() || !cfg_->quic_client_tls.private_key_file.empty() || !cfg_->quic_client_ca_file.empty() || !cfg_->quic_client_server_name.empty())
     throw Exception("QUIC TLS configuration requires QUIC support");
 #endif
   g_cfg.shm_egress_channel  = cfg_->shm_egress_channel;

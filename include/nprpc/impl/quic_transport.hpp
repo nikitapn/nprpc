@@ -18,6 +18,8 @@ namespace nprpc::impl {
 class Session;
 
 void set_quic_client_tls(const QuicClientTlsConfig& config);
+// Empty: check a server's certificate against the endpoint's host.
+void set_quic_client_server_name(std::string name);
 void validate_quic_server_tls();
 
 // Initialise the ngtcp2-based QUIC listener on the configured port.

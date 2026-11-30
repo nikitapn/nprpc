@@ -116,6 +116,7 @@ struct RpcBuildConfig {
     std::string quic_trusted_server_ca_file;
     std::string quic_client_cert_file;
     std::string quic_client_key_file;
+    std::string quic_client_server_name;
 
     std::string ssl_client_self_signed_cert_path;
 

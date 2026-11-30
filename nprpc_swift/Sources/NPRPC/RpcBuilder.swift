@@ -68,6 +68,7 @@ class BuildConfig {
     var quicTrustedServerCAFile = ""
     var quicClientCertFile = ""
     var quicClientKeyFile = ""
+    var quicClientServerName = ""
 
     // SSL client settings
     var sslClientSelfSignedCertPath: String = ""
@@ -91,6 +92,12 @@ public protocol RpcBuilderProtocol {
     /// TLS trust and optional identity for outbound QUIC connections.
     @discardableResult
     func quicClientTls(caFile: String, certFile: String, keyFile: String) -> Self
+
+    /// Check every outbound QUIC server's certificate against `name` instead
+    /// of the host it was reached at — for self-signed servers listed in
+    /// `quicClientTls`'s bundle, whose address their certificate cannot know.
+    @discardableResult
+    func quicClientServerName(_ name: String) -> Self
 
     /// Sizes of each ring and largest message for accepted shared-memory connections.
     @discardableResult
@@ -159,6 +166,12 @@ extension RpcBuilderInternal {
         config.quicTrustedServerCAFile = caFile
         config.quicClientCertFile = certFile
         config.quicClientKeyFile = keyFile
+        return self
+    }
+
+    @discardableResult
+    public func quicClientServerName(_ name: String) -> Self {
+        config.quicClientServerName = name
         return self
     }
 
@@ -311,6 +324,7 @@ extension RpcBuilderInternal {
         cxxConfig.quic_client_ca_file = std.string(config.quicClientCAFile)
         cxxConfig.quic_trusted_server_ca_file = std.string(config.quicTrustedServerCAFile)
         cxxConfig.quic_client_cert_file = std.string(config.quicClientCertFile)
+        cxxConfig.quic_client_server_name = std.string(config.quicClientServerName)
         cxxConfig.quic_client_key_file = std.string(config.quicClientKeyFile)
 
         // SSL client settings

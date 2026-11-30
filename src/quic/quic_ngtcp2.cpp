@@ -100,6 +100,15 @@ static bool configure_client_credentials(SSL_CTX* ctx, const QuicClientTlsConfig
        SSL_CTX_check_private_key(ctx) == 1);
 }
 
+static std::atomic<std::shared_ptr<const std::string>> client_server_name{
+    std::make_shared<const std::string>()};
+
+void set_quic_client_server_name(std::string name)
+{
+  client_server_name.store(std::make_shared<const std::string>(std::move(name)),
+                           std::memory_order_release);
+}
+
 void set_quic_client_tls(const QuicClientTlsConfig& config)
 {
   std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> checked(
@@ -2236,7 +2245,9 @@ void QuicNgtcp2ClientConn::do_connect(boost::asio::ip::udp::endpoint   remote_ep
   ssl_ = SSL_new(ssl_ctx_);
   if (!ssl_) { NPRPC_QUIC_ERROR("SSL_new failed"); on_done(false); return; }
 
-  const std::string server_name(endpoint_.hostname());
+  const auto pinned_name = client_server_name.load(std::memory_order_acquire);
+  const std::string server_name = pinned_name->empty()
+      ? std::string(endpoint_.hostname()) : *pinned_name;
   auto* verify = SSL_get0_param(ssl_);
   boost::system::error_code address_error;
   boost::asio::ip::make_address(server_name, address_error);

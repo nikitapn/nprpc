@@ -719,6 +719,13 @@ struct BuildConfig {
   // TCP transport tuning
   bool use_epoll_tcp = false; // Use raw epoll server instead of Asio (Linux only)
   bool use_uring_tcp = false; // Use io_uring server instead of Asio (Linux only)
+
+  /// Outbound QUIC: when nonempty, the name a server's certificate is checked
+  /// against and sent as SNI, instead of the host its endpoint names — for
+  /// servers pinned by their own certificate in `quic_client_tls.ca_file`
+  /// and reached at whatever address. Last, so that adding it moved no field
+  /// a built binary reads.
+  std::string quic_client_server_name;
 };
 
 } // namespace impl
@@ -779,6 +786,15 @@ public:
       std::string_view certificate_file = {}, std::string_view private_key_file = {})
   {
     cfg_->quic_client_tls = {std::string(ca_file), std::string(certificate_file), std::string(private_key_file)};
+    return *this;
+  }
+  /// Check every outbound QUIC server's certificate against `name` rather
+  /// than the host it was reached at. For self-signed servers listed in the
+  /// `quic_client_tls` bundle, whose address is not something their
+  /// certificate can know.
+  RpcBuilderBase& quic_client_server_name(std::string_view name)
+  {
+    cfg_->quic_client_server_name = name;
     return *this;
   }
 
