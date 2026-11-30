@@ -348,6 +348,16 @@ void SocketConnection::start()
       socket_.get_executor(),
       [self = shared_from_this()]() -> net::awaitable<void> {
         co_await self->read_loop();
+        // The connection is gone: calls waiting on it were failed in
+        // read_loop. Streams too — a reader parked on a stream of this
+        // session would otherwise wait forever, never told its peer went,
+        // as the shared-memory and QUIC transports already tell it. And
+        // drop out of RpcImpl, so the next call connects again rather than
+        // writing into a dead socket.
+        if (self->ctx_.stream_manager)
+          self->ctx_.stream_manager->cancel_all();
+        if (!self->is_closed())
+          self->close();
       },
       net::detached);
 }

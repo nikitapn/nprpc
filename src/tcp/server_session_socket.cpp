@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <nprpc/impl/nprpc_impl.hpp>
+#include <nprpc/impl/stream_manager.hpp>
 #include <nprpc/impl/session.hpp>
 #include <nprpc/nprpc.hpp>
 
@@ -202,6 +203,12 @@ public:
       [self = shared_from_this()]() -> net::awaitable<void> {
         co_await self->read_loop();
         self->notify_peer_gone();
+        // Fail every stream this session carries, as the shared-memory and
+        // QUIC sessions do: a servant reading a client's stream is told the
+        // client is gone now, not when the last holder of the session
+        // lets go — which, while that servant holds the stream, is never.
+        if (self->ctx_.stream_manager)
+          self->ctx_.stream_manager->cancel_all();
       },
       net::detached);
   }

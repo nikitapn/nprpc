@@ -1175,12 +1175,17 @@ NPRPC_API SessionContext* RpcImpl::get_object_session_context(Object* obj)
 bool RpcImpl::close_session(Session* session)
 {
   std::unique_lock<std::shared_mutex> lk(connections_mut_);
-  if (auto it = std::find_if(opened_sessions_.begin(), opened_sessions_.end(),
-                             [session](auto const& ptr) {
-                               return ptr->remote_endpoint() ==
-                                      session->remote_endpoint();
-                             });
-      it != opened_sessions_.end()) {
+  // This session itself first: a connection that dropped and was already
+  // replaced must not take its replacement to the same endpoint with it.
+  // Then, as before, any to its endpoint.
+  auto it = std::find_if(opened_sessions_.begin(), opened_sessions_.end(),
+                         [session](auto const& ptr) { return ptr.get() == session; });
+  if (it == opened_sessions_.end())
+    it = std::find_if(opened_sessions_.begin(), opened_sessions_.end(),
+                      [session](auto const& ptr) {
+                        return ptr->remote_endpoint() == session->remote_endpoint();
+                      });
+  if (it != opened_sessions_.end()) {
     opened_sessions_.erase(it);
   } else {
     NPRPC_LOG_WARN("Error: session not found");
