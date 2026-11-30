@@ -512,6 +512,10 @@ public:
 
   bool init();
   void close();
+  // Tells the client the connection is over, now, from the thread stopping
+  // the listener: the socket closes right after, and a client left to its
+  // idle timeout goes on sending calls nothing will answer for half a minute.
+  void send_close_now();
 
   // Thread-safe: post a received UDP packet to the strand
   void enqueue_packet(flat_buffer pkt, ngtcp2_pkt_info pi,
@@ -1331,6 +1335,24 @@ void QuicNgtcp2ServerConn::remove_self()
   });
 }
 
+void QuicNgtcp2ServerConn::send_close_now()
+{
+  if (closed_ || !conn_ || ngtcp2_conn_in_closing_period(conn_) ||
+      ngtcp2_conn_in_draining_period(conn_))
+    return;
+  ngtcp2_ccerr error;
+  ngtcp2_ccerr_default(&error);
+  std::vector<uint8_t> buf(kMaxUdpPayload);
+  ngtcp2_path_storage ps;
+  ngtcp2_path_storage_zero(&ps);
+  ngtcp2_pkt_info pi{};
+  const auto n = ngtcp2_conn_write_connection_close(
+      conn_, &ps.path, &pi, buf.data(), buf.size(), &error, timestamp_ns());
+  if (n > 0)
+    send_gso(socket_.native_handle(), path_remote(ps.path), buf.data(),
+             static_cast<size_t>(n), static_cast<size_t>(n), reply_source_);
+}
+
 void QuicNgtcp2ServerConn::close()
 {
   boost::asio::post(strand_, [self = shared_from_this()] {
@@ -1705,6 +1727,14 @@ bool QuicNgtcp2Listener::start()
 void QuicNgtcp2Listener::stop()
 {
   running_.store(false);
+  {
+    // Before the socket goes: a client hears the connection is over now,
+    // instead of when its idle timeout notices.
+    std::lock_guard lock(conns_mutex_);
+    std::unordered_set<QuicNgtcp2ServerConn*> told;
+    for (auto& [cid, conn] : conns_)
+      if (told.insert(conn.get()).second) conn->send_close_now();
+  }
   boost::system::error_code ec;
   socket_.close(ec);
   std::lock_guard lock(conns_mutex_);
