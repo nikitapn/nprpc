@@ -528,12 +528,15 @@ void nprpc_poa_deactivate_object(void* poa_handle, uint64_t object_id);
 // Swift Servant activation
 // Returns pointer to nprpc::ObjectId that Swift must destroy with nprpc_objectid_destroy
 // session_ctx: optional SessionContext* for session-specific activation (can be nullptr)
+// release_func: called with swift_servant when the POA lets go of the object —
+// the retain activation took is given back then. Not called if activation fails.
 void* nprpc_poa_activate_swift_servant(
     void* poa_handle,
     void* swift_servant,
     const char* class_name,
     uint32_t activation_flags,
     void (*dispatch_func)(void*, void*, void*, void*, void*),
+    void (*release_func)(void*),
     void* session_ctx);
 
 void* nprpc_poa_activate_swift_servant_with_id(
@@ -542,6 +545,7 @@ void* nprpc_poa_activate_swift_servant_with_id(
     const char* class_name,
     uint32_t activation_flags,
     void (*dispatch_func)(void*, void*, void*, void*, void*),
+    void (*release_func)(void*),
     void* session_ctx,
     uint64_t object_id);
 

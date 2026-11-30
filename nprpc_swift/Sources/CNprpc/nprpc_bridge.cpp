@@ -1342,14 +1342,23 @@ public:
     // Updated dispatch function signature to include session context
     using DispatchFunc = void (*)(void*, void*, void*, void*, void*);
 
+    using ReleaseFunc = void (*)(void*);
+
     SwiftServantBridge(void* swift_servant, const std::string& class_name, DispatchFunc dispatch)
         : swift_servant_(swift_servant)
         , class_name_(class_name)
         , dispatch_func_(dispatch)
     {}
 
+    /// Activation retained the Swift servant for as long as the POA holds
+    /// this bridge; once the POA has it, the bridge gives that back when it
+    /// goes — a deactivation, or the last session holding a transient object
+    /// disconnecting. Armed only after activation succeeded: before that,
+    /// Swift releases its own retain.
+    void arm(ReleaseFunc release) { release_func_ = release; }
+
     ~SwiftServantBridge() override {
-        // Don't delete swift_servant_ - Swift manages its lifetime
+        if (release_func_ && swift_servant_) release_func_(swift_servant_);
     }
 
     std::string_view get_class() const noexcept override {
@@ -1368,6 +1377,7 @@ private:
     void* swift_servant_;
     std::string class_name_;
     DispatchFunc dispatch_func_;
+    ReleaseFunc release_func_ = nullptr;
 };
 
 // Activate a Swift servant in a POA
@@ -1378,6 +1388,7 @@ void* nprpc_poa_activate_swift_servant(
     const char* class_name,
     uint32_t activation_flags,
     void (*dispatch_func)(void*, void*, void*, void*, void*),
+    void (*release_func)(void*),
     void* session_ctx)
 {
     auto* poa = static_cast<nprpc::Poa*>(poa_handle);
@@ -1390,8 +1401,10 @@ void* nprpc_poa_activate_swift_servant(
             swift_servant, class_name, dispatch_func);
 
         auto* ctx = static_cast<nprpc::SessionContext*>(session_ctx);
-        auto oid = poa->activate_object(bridge.release(),
+        auto* raw = bridge.release();
+        auto oid = poa->activate_object(raw,
             static_cast<nprpc::ObjectActivationFlags>(activation_flags), ctx);
+        raw->arm(release_func);
 
         // Allocate and copy ObjectId to return to Swift
         // Swift will need to free this memory
@@ -1411,6 +1424,7 @@ void* nprpc_poa_activate_swift_servant_with_id(
     const char* class_name,
     uint32_t activation_flags,
     void (*dispatch_func)(void*, void*, void*, void*, void*),
+    void (*release_func)(void*),
     void* session_ctx,
     uint64_t object_id)
 {
@@ -1424,8 +1438,10 @@ void* nprpc_poa_activate_swift_servant_with_id(
             swift_servant, class_name, dispatch_func);
 
         auto* ctx = static_cast<nprpc::SessionContext*>(session_ctx);
-        auto oid = poa->activate_object_with_id(object_id, bridge.release(),
+        auto* raw = bridge.release();
+        auto oid = poa->activate_object_with_id(object_id, raw,
             static_cast<nprpc::ObjectActivationFlags>(activation_flags), ctx);
+        raw->arm(release_func);
 
         // Allocate and copy ObjectId to return to Swift
         // Swift will need to free this memory

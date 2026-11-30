@@ -218,6 +218,12 @@ private let poaLoopIsRunningOn: @convention(c) (UnsafeMutableRawPointer?) -> Boo
         .takeUnretainedValue().executor.isRunningOnExecutor
 }
 
+/// The POA let go of a servant: gives back the retain `activateObject` took.
+private let globalServantRelease: @convention(c) (UnsafeMutableRawPointer?) -> Void = { servantPtr in
+    guard let servantPtr else { return }
+    Unmanaged<NPRPCServant>.fromOpaque(servantPtr).release()
+}
+
 // MARK: - Global dispatch function for C++ callback
 /// This is a C-compatible function that C++ calls when dispatching to Swift servants.
 /// It extracts the NPRPCServant from the opaque pointer and calls its dispatch method.
@@ -360,6 +366,7 @@ public final class Poa {
             servant.getClass(),
             flags.rawValue,
             globalServantDispatch,
+            globalServantRelease,
             sessionContext
         ) else {
             // Release the retained servant since activation failed
@@ -411,6 +418,7 @@ public final class Poa {
             servant.getClass(),
             flags.rawValue,
             globalServantDispatch,
+            globalServantRelease,
             sessionContext,
             objectId
         ) else {

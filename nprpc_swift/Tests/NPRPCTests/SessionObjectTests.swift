@@ -11,12 +11,22 @@ import XCTest
 import Foundation
 @testable import NPRPC
 
+/// Labels of the item servants that have been deallocated.
+private let released = Released()
+private final class Released: @unchecked Sendable {
+    private let lock = NSLock()
+    private var labels: Set<String> = []
+    func add(_ label: String) { lock.withLock { _ = labels.insert(label) } }
+    func contains(_ label: String) -> Bool { lock.withLock { labels.contains(label) } }
+}
+
 private final class ItemServant: SessionItemServant, @unchecked Sendable {
     let label: String
     init(label: String) {
         self.label = label
         super.init()
     }
+    deinit { released.add(label) }
     override func name() -> String { label }
 }
 
@@ -117,6 +127,27 @@ final class SessionObjectTests: XCTestCase {
             let name = try await item.name()
             XCTAssertEqual(name, "first")
         }
+    }
+
+    /// The POA holds a Swift servant for as long as the object is active,
+    /// and no longer: once the session lets go of a transient object — by
+    /// releasing it, as here, or by disconnecting — the servant is
+    /// deallocated. (A Swift proxy does not release on deinit, so the
+    /// release is explicit.)
+    func testReleasedObjectReleasesTheServant() async throws {
+        let object = try await Self.overTcp!.open(name: "short-lived")
+        let item = try XCTUnwrap(narrow(object, to: SessionItem.self))
+        let name = try await item.name()
+        XCTAssertEqual(name, "short-lived")
+        XCTAssertFalse(released.contains("short-lived"))
+
+        // `item` shares `object`'s handle: one reference to give back.
+        object.release()
+        let deadline = Date().addingTimeInterval(3)
+        while !released.contains("short-lived") && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(released.contains("short-lived"), "the servant outlived its last reference")
     }
 
     func testConcurrentCallsSeeTheirOwnContext() async throws {
