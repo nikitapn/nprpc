@@ -1328,7 +1328,15 @@ void QuicNgtcp2ServerConn::remove_self()
   }
   active_connection_.reset();
   limit_slot_.reset();
-  if (session_) session_->notify_peer_gone();
+  if (session_) {
+    session_->notify_peer_gone();
+    // Fail every stream the connection carried, as the client side does on
+    // a lost connection. A servant reading a client's stream is otherwise
+    // never told the client went — an idle timeout looked, from inside the
+    // servant, the same as a client with nothing to say — and the session
+    // stays alive for as long as that servant holds the stream.
+    if (auto* streams = session_->ctx().stream_manager) streams->cancel_all();
+  }
   session_.reset();
   boost::asio::post(listener_->io_context(), [self = shared_from_this()]() {
     self->listener_->remove_connection(self);
