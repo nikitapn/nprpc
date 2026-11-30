@@ -72,3 +72,13 @@ namespace Namespace1 {
     void method2(arg1: f32);
   }
 }
+
+/// Hands out an object for the calling session through `out object` — the
+/// shape of a server whose one persistent object opens per-client ones.
+interface SessionFactory {
+  void Open(name: in string, item: out object) raises (TestException);
+}
+
+interface SessionItem {
+  string Name();
+}

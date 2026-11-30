@@ -2,6 +2,33 @@
 // SPDX-License-Identifier: MIT
 
 import CNprpc
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+/// The session of the call this thread is dispatching. Per thread, not per
+/// servant: one servant is called by many clients at once from the pool, and
+/// a field on it would hand one caller's session to another's call.
+enum DispatchSession {
+    private static let key: pthread_key_t = {
+        var key = pthread_key_t()
+        pthread_key_create(&key, nil)
+        return key
+    }()
+
+    static var current: UnsafeMutableRawPointer? { pthread_getspecific(key) }
+
+    /// Runs `body` with `context` as this thread's session, restoring the
+    /// one before — a dispatch can nest inside another on the same thread.
+    static func with<T>(_ context: UnsafeMutableRawPointer?, _ body: () throws -> T) rethrows -> T {
+        let previous = pthread_getspecific(key)
+        pthread_setspecific(key, context)
+        defer { pthread_setspecific(key, previous) }
+        return try body()
+    }
+}
 
 /// Inside a servant method: whether the client cancelled this call or went away.
 /// A long-running method can check this and stop early. It only ever turns true
@@ -122,8 +149,10 @@ public struct NPRPCEndpoint {
 
 /// Base class for Swift servants
 open class NPRPCServant: @unchecked Sendable {
-    /// Session context pointer for streaming operations (set during dispatch)
-    public var sessionContext: UnsafeMutableRawPointer?
+    /// The calling session's context, during dispatch and on the thread
+    /// doing it; nil elsewhere. Read it in the method's synchronous part —
+    /// to activate an object for this session, or to start a stream.
+    public var sessionContext: UnsafeMutableRawPointer? { DispatchSession.current }
 
     /// A servant not yet activated; see `Poa.activateObject`.
     public init() {}
@@ -176,14 +205,12 @@ internal class SwiftServantBridge {
         let bridge = Unmanaged<SwiftServantBridge>.fromOpaque(swiftServantPtr).takeUnretainedValue()
         guard let servant = bridge.servant else { return }
 
-        // Store session context for streaming operations
-        servant.sessionContext = sessionCtxPtr
-        defer { servant.sessionContext = nil }
-
         // Wrap C++ flat_buffer without taking ownership
         let buffer = FlatBuffer(wrapping: rxBufferPtr)
         let endpoint = NPRPCEndpoint() // TODO: Extract from endpointPtr
 
-        servant.dispatch(buffer: buffer, remoteEndpoint: endpoint)
+        DispatchSession.with(sessionCtxPtr) {
+            servant.dispatch(buffer: buffer, remoteEndpoint: endpoint)
+        }
     }
 }

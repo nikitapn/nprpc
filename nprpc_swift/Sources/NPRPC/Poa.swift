@@ -78,7 +78,9 @@ public enum PoaLifetime {
     /// POA lives until explicitly destroyed
     case Persistent
 
-    /// POA is destroyed when all objects are deactivated
+    /// Objects belong to the session that activated them: activation needs
+    /// that session's context (`NPRPCServant.sessionContext`), and they are
+    /// released when it disconnects
     case transient
 }
 
@@ -227,10 +229,6 @@ private let globalServantDispatch: @convention(c) (UnsafeMutableRawPointer?, Uns
     // Reconstruct servant (don't consume - just borrow)
     let servant = Unmanaged<NPRPCServant>.fromOpaque(servantPtr).takeUnretainedValue()
 
-    // Store session context for streaming operations
-    servant.sessionContext = sessionCtxPtr
-    defer { servant.sessionContext = nil }
-
     // Shared-memory sessions hand a zero-copy *view* into the receive ring.
     // Generated servants overwrite that same buffer with the response and may
     // grow it (exception strings, variable outputs). Growing a view reallocates
@@ -270,8 +268,11 @@ private let globalServantDispatch: @convention(c) (UnsafeMutableRawPointer?, Uns
         endpoint = NPRPCEndpoint(type: .Tcp, hostname: "localhost", port: 0)
     }
 
-    // Call servant dispatch - it writes the response into `buffer`
-    servant.dispatch(buffer: buffer, remoteEndpoint: endpoint)
+    // Call servant dispatch - it writes the response into `buffer`. The
+    // session is this thread's while it runs (`NPRPCServant.sessionContext`).
+    DispatchSession.with(sessionCtxPtr) {
+        servant.dispatch(buffer: buffer, remoteEndpoint: endpoint)
+    }
 
     // Copy response into C++ tx_buffer (session owns the send path).
     // For the owned/TCP wrap path, buffer.handle is rxBuffer itself.
