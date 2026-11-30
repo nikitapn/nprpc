@@ -1,3 +1,4 @@
 /.build
 /Sources/NPRPC/Generated/*
+/Sources/NPRPCBenchmark/Generated/*
 /Tests/NPRPCTests/Generated/*

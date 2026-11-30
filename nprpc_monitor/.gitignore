@@ -1,2 +1,3 @@
 .build/
 .swiftpm/
+/Sources/MonitorAPI/nprpc_monitor.swift

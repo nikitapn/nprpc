@@ -91,7 +91,6 @@ public func unmarshal_string_vector(buffer: UnsafeRawPointer, offset: Int) -> [S
 
     var result: [String] = []
     result.reserveCapacity(count)
-
     for i in 0..<count {
         result.append(
             unmarshal_string(buffer: buffer, offset: dataOffset + i * 8))
@@ -133,7 +132,6 @@ public func unmarshal_struct_vector<T>(
 
     var result: [T] = []
     result.reserveCapacity(Int(n))
-    
     for i in 0..<Int(n) {
         let element = try unmarshalElement(buffer, dataOffset + i * elementSize)
         result.append(element)
@@ -283,7 +281,7 @@ public func unmarshal_optional_struct<T>(
     // Read the relative offset
     let relativeOffset = buffer.load(fromByteOffset: offset, as: UInt32.self)
     guard relativeOffset != 0 else { return nil }
-    
+
     // Calculate absolute offset and unmarshal
     let dataOffset = offset + Int(relativeOffset)
     return try unmarshalFunc(buffer, dataOffset)
@@ -311,7 +309,6 @@ public func unmarshal_object_proxy(buffer: UnsafeRawPointer, offset: Int, endpoi
         endpoint.port,
         &objectHandle
     )
-    
     switch result {
     case 0:
         // Success but null object (invalid_object_id)

@@ -220,7 +220,6 @@ interface TestStreams {
 	stream<direct AAA> GetObjectStreamDirect(count: u32);
 	// StreamInit-time rejection (servant throws before returning the AsyncStream)
 	stream<u8> GetByteStreamOrThrow(size: u64) raises (AssertionFailed);
-
 	stream<vector<string>> GetStringVectorStream(count: u32);
 
 	// Client will send a stream of the specified size, then close it. Server will verify the contents match the expected pattern.
