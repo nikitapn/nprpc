@@ -173,6 +173,7 @@ public:
     std::string get_debug_info() const;
     std::string telemetry_reference() const;
     bool configure_quic_client_tls(const std::string& ca, const std::string& cert, const std::string& key) noexcept;
+    bool configure_quic_client_server_name(const std::string& name) noexcept;
 
     /// Create a POA
     /// @param max_objects Maximum number of objects (0 = default)

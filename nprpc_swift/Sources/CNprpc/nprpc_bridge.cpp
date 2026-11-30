@@ -477,6 +477,17 @@ bool RpcHandle::reload_certificates() noexcept {
     }
 }
 
+bool RpcHandle::configure_quic_client_server_name(const std::string& name) noexcept {
+    if (!initialized_ || !impl_) return false;
+    try {
+        static_cast<RpcHandleImpl*>(impl_)->rpc_instance->configure_quic_client_server_name(name);
+        return true;
+    } catch (const std::exception& e) {
+        NPRPC_LOG_ERROR("[SWB] QUIC client server name configuration failed: {}", e.what());
+        return false;
+    }
+}
+
 bool RpcHandle::configure_quic_client_tls(const std::string& ca, const std::string& cert, const std::string& key) noexcept {
     if (!initialized_ || !impl_) return false;
     try {

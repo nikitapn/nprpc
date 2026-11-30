@@ -431,6 +431,21 @@ NPRPC_API Rpc* RpcBuilderBase::build()
 
 namespace nprpc::impl {
 
+} // namespace nprpc::impl
+
+namespace nprpc {
+NPRPC_API void Rpc::configure_quic_client_server_name(std::string name)
+{
+#ifdef NPRPC_QUIC_ENABLED
+  impl::set_quic_client_server_name(std::move(name));
+#else
+  throw Exception("QUIC TLS configuration requires QUIC support");
+#endif
+}
+} // namespace nprpc
+
+namespace nprpc::impl {
+
 void RpcImpl::configure_quic_client_tls(const QuicClientTlsConfig& config)
 {
 #ifdef NPRPC_QUIC_ENABLED

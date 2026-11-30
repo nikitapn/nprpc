@@ -222,6 +222,15 @@ public final class Rpc {
         }
     }
 
+    /// For NEW QUIC connections, including on a borrowed runtime: check
+    /// servers' certificates against `name` rather than the host they were
+    /// reached at. Empty goes back to the host.
+    public func configureQuicClientServerName(_ name: String) throws {
+        guard let handle, handle.pointee.configure_quic_client_server_name(std.string(name)) else {
+            throw RuntimeError(message: "Invalid QUIC client server name configuration")
+        }
+    }
+
     /// The built-in telemetry service's QUIC reference, or nil when disabled.
     public var telemetryReference: String? {
         guard let handle else { return nil }

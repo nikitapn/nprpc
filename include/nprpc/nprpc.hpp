@@ -602,6 +602,11 @@ public:
   /// Configure TLS for NEW outbound QUIC connections; existing sessions retain
   /// their identity. Safe to call on a runtime borrowed from another component.
   virtual void configure_quic_client_tls(const QuicClientTlsConfig& config) = 0;
+  /// For NEW outbound QUIC connections: check servers' certificates against
+  /// `name` instead of the host they were reached at; empty goes back to
+  /// that. See `RpcBuilderBase::quic_client_server_name`. Not virtual, so
+  /// adding it changed no vtable.
+  void configure_quic_client_server_name(std::string name);
   /// Telemetry management reference, empty unless enabled by the builder.
   virtual std::string telemetry_reference() const = 0;
   /// Starts configuring a new POA.
