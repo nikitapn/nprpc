@@ -1629,6 +1629,16 @@ void nprpc_stream_send_chunk(
     ctx->stream_manager->send_chunk(stream_id, data_span, sequence);
 }
 
+uint32_t nprpc_session_quic_client_fingerprint(void* session_ctx, char* out, uint32_t out_size) {
+    auto* ctx = static_cast<nprpc::SessionContext*>(session_ctx);
+    if (!ctx || !ctx->quic_client_authenticated || !out) return 0;
+    const auto& fp = ctx->quic_client_fingerprint;
+    if (fp.empty() || out_size < fp.size() + 1) return 0;
+    std::memcpy(out, fp.data(), fp.size());
+    out[fp.size()] = '\0';
+    return static_cast<uint32_t>(fp.size());
+}
+
 void nprpc_stream_send_complete(void* session_ctx, uint64_t stream_id, uint64_t final_sequence) {
     auto* ctx = static_cast<nprpc::SessionContext*>(session_ctx);
     if (!ctx || !ctx->stream_manager) return;

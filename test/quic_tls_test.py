@@ -126,6 +126,10 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
             reference = server.stdout.readline().strip()
             if not reference.startswith('NPRPC1:'):
                 raise AssertionError('Server did not publish a reference: ' + reference)
+            # A second object that answers with the caller's certificate fingerprint.
+            identity = server.stdout.readline().strip()
+            if not identity.startswith('NPRPC1:'):
+                raise AssertionError('Server did not publish an identity reference: ' + identity)
             for label, trusted_server, client_cert, accepted, live in cases:
                 hosts = hosts_files.get(live)
                 if hosts and not private_hosts_work:
@@ -133,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
                     continue
                 prefix = [*private_hosts, str(hosts)] if hosts else []
                 relay_port, stop_relay = start_rebinding_relay(1.0) if live == 'rebinding' else (0, None)
-                result = subprocess.run([*prefix, fixture, {'result': 'client-result', 'alt': 'client-alt', 'ip': 'client-ip', 'cap': 'client-cap', 'stats': 'client-stats', 'abandon': 'client-abandon', 'no-pool': 'client-no-pool', 'on-ioc': 'client-on-ioc', 'black-hole': 'client-black-hole', 'frozen': 'client-frozen-server', 'named': 'client-named', 'named-hole': 'client-named-black-hole', 'unresolvable': 'client-unresolvable', 'secondary-v4': 'client-named-direct', 'secondary-v6': 'client-named-direct', 'rebinding': 'client-rebinding', 'dead-reader': 'client-reader-on-dead-connection', 'keepalive': 'client-keepalive'}.get(live, 'client-live' if live else 'client'), reference,
+                result = subprocess.run([*prefix, fixture, {'result': 'client-result', 'alt': 'client-alt', 'ip': 'client-ip', 'cap': 'client-cap', 'stats': 'client-stats', 'abandon': 'client-abandon', 'no-pool': 'client-no-pool', 'on-ioc': 'client-on-ioc', 'black-hole': 'client-black-hole', 'frozen': 'client-frozen-server', 'named': 'client-named', 'named-hole': 'client-named-black-hole', 'unresolvable': 'client-unresolvable', 'secondary-v4': 'client-named-direct', 'secondary-v6': 'client-named-direct', 'rebinding': 'client-rebinding', 'dead-reader': 'client-reader-on-dead-connection', 'keepalive': 'client-keepalive', 'fingerprint': 'client-fingerprint'}.get(live, 'client-live' if live else 'client'), identity if live == 'fingerprint' else reference,
                                          path(trusted_server), path(client_cert), path(client_cert, '.key')],
                                         capture_output=True, text=True, timeout=10,
                                         env={**os.environ, 'QUIC_TLS_SERVER_PID': str(server.pid),
@@ -152,6 +156,13 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
                     continue
                 if result.returncode not in (0, 1) or (result.returncode == 0) != accepted:
                     raise AssertionError(f'{label}: return={result.returncode}\n{result.stdout}\n{result.stderr}')
+                if live == 'fingerprint':
+                    expected = '-'
+                    if client_cert:
+                        cert = x509.load_pem_x509_certificate((root / (client_cert + '.pem')).read_bytes())
+                        expected = cert.fingerprint(hashes.SHA256()).hex()
+                    if result.stdout.strip() != expected:
+                        raise AssertionError(f'{label}: saw {result.stdout.strip()!r}, expected {expected!r}')
                 if server.poll() is not None:
                     raise AssertionError('Server exited during ' + label)
                 print('PASS:', label, flush=True)
@@ -182,6 +193,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
         ('DNS certificate rejected for IP endpoint', 'ca', None, False, 'ip'),
         ('missing trust bundle fails', 'missing', None, False, False),
         ('mismatched identity key fails', 'ca', 'mismatch', False, False),
+        ('an anonymous client has no fingerprint', 'ca', None, True, 'fingerprint'),
     ])
     group('named-server', None, [
         ('a hostname reaches its server, past a dead address', 'ca', None, True, 'named'),
@@ -202,8 +214,10 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
         ('mTLS wrong certificate purpose fails', 'ca', 'wrong-purpose', False, False),
         ('a Watch left open does not outlive its connection', 'ca', 'client', True, 'abandon'),
         ('telemetry counts refused handshakes and live sessions', 'ca', 'client', True, 'stats'),
+        ('the server sees the client certificate fingerprint', 'ca', 'client', True, 'fingerprint'),
     ])
     group('server', 'self-client', [
         ('explicitly trusted self-signed client succeeds', 'ca', 'self-client', True, False),
         ('unlisted self-signed client fails', 'ca', 'other-self-client', False, False),
+        ('a self-signed client is told apart by its fingerprint', 'ca', 'self-client', True, 'fingerprint'),
     ])

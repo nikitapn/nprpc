@@ -9,11 +9,31 @@
 #include <future>
 #include <optional>
 #include <nprpc_monitor.hpp>
+#include <nprpc_test.hpp>
 #include <iostream>
 #include <chrono>
 #include <memory>
 #include <thread>
 #include <vector>
+
+namespace {
+// Answers Echo with the caller's client certificate fingerprint, so the test
+// can compare what the server saw with the certificate it gave the client.
+// A coroutine servant on purpose: its call runs from the deferred call's copy
+// of the session context, not the session's own.
+class IdentityServant final : public nprpc::test::ITestCoroutine_Servant {
+public:
+  nprpc::Task<uint32_t> Add(std::stop_token, uint32_t a, uint32_t b) override { co_return a + b; }
+  nprpc::Task<std::string> Echo(std::stop_token, ::nprpc::flat::Span<char>) override
+  {
+    // Read in the synchronous prologue: the context is valid only there.
+    auto& ctx = nprpc::get_context();
+    co_return ctx.quic_client_authenticated ? ctx.quic_client_fingerprint : std::string("-");
+  }
+  nprpc::Task<void> Wait(std::stop_token) override { co_return; }
+  uint32_t Quick() override { return 0; }
+};
+} // namespace
 
 int main(int argc, char** argv) {
   try {
@@ -33,7 +53,11 @@ int main(int argc, char** argv) {
       else builder.allow_anonymous_telemetry();
       auto* rpc = builder.enable_telemetry().build();
       if (!nprpc::reload_certificates()) return 3; // Reload must retain mTLS policy.
-      std::cout << rpc->telemetry_reference() << std::endl;
+      auto* identity_poa = rpc->create_poa().with_max_objects(1)
+          .with_lifespan(nprpc::PoaPolicy::Lifespan::Persistent).build();
+      auto* identity = new IdentityServant();  // the persistent POA owns it
+      const auto identity_id = identity_poa->activate_object(identity, nprpc::ObjectActivationFlags::quic);
+      std::cout << rpc->telemetry_reference() << '\n' << identity_id.to_string() << std::endl;
       rpc->run();
       return 0;
     }
@@ -87,6 +111,12 @@ int main(int argc, char** argv) {
     if (mode == "client-unresolvable") raw->get_data().urls = "quic://no-such-host.invalid:28444;";
     if (std::string(argv[1]) == "client-ip") {
       raw->get_data().urls = "quic://127.0.0.1:28444;";
+    }
+    if (mode == "client-fingerprint") {
+      auto identity = nprpc::ObjectPtr(nprpc::narrow<nprpc::test::TestCoroutine>(raw));
+      if (!identity) return 4;
+      std::cout << identity->Echo("") << std::endl;
+      return 0;
     }
     auto object = nprpc::ObjectPtr(nprpc::narrow<nprpc::monitor::Monitor>(raw));
     if (!object || !object->select_endpoint()) return 4;

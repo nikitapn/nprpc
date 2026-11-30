@@ -576,8 +576,10 @@ if(NPRPC_ENABLE_QUIC)
 endif()
 
 if(NPRPC_ENABLE_QUIC)
-  add_executable(quic_tls_fixture src/quic_tls_fixture.cpp)
+  add_executable(quic_tls_fixture src/quic_tls_fixture.cpp ${nprpc_test_stub_GENERATED_SOURCES})
+  target_include_directories(quic_tls_fixture PRIVATE ${nprpc_test_stub_INCLUDE_DIR})
   target_link_libraries(quic_tls_fixture PRIVATE nprpc::nprpc)
+  add_dependencies(quic_tls_fixture nprpc_test_gen)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME QuicTLS COMMAND ${Python3_EXECUTABLE}

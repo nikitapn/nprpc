@@ -127,6 +127,18 @@ open class NPRPCServant: @unchecked Sendable {
     
     /// A servant not yet activated; see `Poa.activateObject`.
     public init() {}
+
+    /// The calling client's certificate fingerprint — SHA-256 of its DER, 64
+    /// lowercase hex digits — when the call came over a QUIC session whose
+    /// client certificate passed the listener's trust policy; nil otherwise,
+    /// and outside dispatch. Which client this is, for a server that serves
+    /// several.
+    public var quicClientFingerprint: String? {
+        guard let sessionContext else { return nil }
+        var buffer = [CChar](repeating: 0, count: 65)
+        let length = nprpc_session_quic_client_fingerprint(sessionContext, &buffer, UInt32(buffer.count))
+        return length == 0 ? nil : String(cString: buffer)
+    }
     
     /// Override this to return the class name/ID of this servant
     /// This is typically the fully qualified interface name from the IDL

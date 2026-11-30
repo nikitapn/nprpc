@@ -1341,13 +1341,43 @@ void QuicNgtcp2ServerConn::on_stream_opened(int64_t stream_id)
   }
 }
 
+namespace {
+// SHA-256 of the peer's certificate in DER, as lowercase hex: what
+// `openssl x509 -noout -fingerprint -sha256` prints, less the colons.
+// Empty if the peer sent none.
+std::string peer_certificate_fingerprint(SSL* ssl)
+{
+#if defined(OPENSSL_IS_BORINGSSL)
+  X509* cert = SSL_get_peer_certificate(ssl);  // a new reference, as get1
+#else
+  X509* cert = SSL_get1_peer_certificate(ssl);
+#endif
+  if (!cert) return {};
+  unsigned char md[EVP_MAX_MD_SIZE];
+  unsigned int len = 0;
+  const bool ok = X509_digest(cert, EVP_sha256(), md, &len) == 1;
+  X509_free(cert);
+  if (!ok) return {};
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string out(len * 2, '0');
+  for (unsigned int i = 0; i < len; ++i) {
+    out[2 * i] = hex[md[i] >> 4];
+    out[2 * i + 1] = hex[md[i] & 0xf];
+  }
+  return out;
+}
+} // namespace
+
 void QuicNgtcp2ServerConn::maybe_create_session()
 {
   if (session_) return;
   session_ = std::make_shared<QuicNgtcp2ServerSession>(shared_from_this());
   session_->bind_self(session_);
-  session_->ctx().quic_client_authenticated = !g_cfg.quic_client_ca_file.empty() &&
+  auto& ctx = session_->ctx();
+  ctx.quic_client_authenticated = !g_cfg.quic_client_ca_file.empty() &&
       SSL_get_verify_result(ssl_) == X509_V_OK;
+  if (ctx.quic_client_authenticated)
+    ctx.quic_client_fingerprint = peer_certificate_fingerprint(ssl_);
   session_->ctx().remote_endpoint = EndPoint(
       EndPointType::Quic,
       remote_ep_.address().to_string(),

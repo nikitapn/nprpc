@@ -203,6 +203,15 @@ Swift exposes the same feature through `.enableTelemetry()` and
 layout; generated Swift decoders reject malformed or structurally
 incompatible snapshots as stream errors.
 
+The trusted-clients file works for any servant on that listener, not only
+telemetry. A servant can tell which client is calling:
+`get_context().quic_client_authenticated` says the certificate passed, and
+`quic_client_fingerprint` is its SHA-256 as lowercase hex, the digits
+`openssl x509 -noout -fingerprint -sha256` prints without the colons.
+Swift servants read it as `quicClientFingerprint`. A self-signed client
+certificate listed in the file is trusted as itself, so pinning one
+certificate per client needs no CA.
+
 See the [Monitor guide](nprpc_monitor/README.md) for setup, client certificate
 configuration, sampling intervals, and the headless `MonitorProbe` tool.
 

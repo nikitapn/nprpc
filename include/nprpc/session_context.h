@@ -92,6 +92,12 @@ struct SessionContext {
   impl::Session* session = nullptr;
   /// The call being dispatched; runtime use. See `get_call_context()`.
   CallContext call;
+
+  /// When `quic_client_authenticated`: the SHA-256 of the client
+  /// certificate's DER encoding, as 64 lowercase hex digits — which client
+  /// this is, stable for the certificate's life. Empty otherwise. Last, so
+  /// that adding it moved no field a built binary reads.
+  std::string quic_client_fingerprint;
 };
 
 /// The session of the call being dispatched on this thread. Only valid

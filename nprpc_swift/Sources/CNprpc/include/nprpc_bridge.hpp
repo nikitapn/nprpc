@@ -670,6 +670,12 @@ void nprpc_stream_send_chunk(
     uint32_t data_size,
     uint64_t sequence);
 
+// The calling client's certificate fingerprint (SHA-256 of the DER, 64
+// lowercase hex digits) for an authenticated QUIC session, copied into `out`
+// with a terminating NUL. Returns its length, or 0 when the session has none
+// or `out` is smaller than 65 bytes.
+uint32_t nprpc_session_quic_client_fingerprint(void* session_ctx, char* out, uint32_t out_size);
+
 // Send stream completion (server -> client)
 void nprpc_stream_send_complete(void* session_ctx, uint64_t stream_id, uint64_t final_sequence);
 

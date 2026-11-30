@@ -399,6 +399,7 @@ std::shared_ptr<DeferredCall> DeferredCall::begin(SessionContext& session_ctx)
   call->rx = std::move(*session_ctx.rx_buffer);
   call->ctx.remote_endpoint = session_ctx.remote_endpoint;
   call->ctx.quic_client_authenticated = session_ctx.quic_client_authenticated;
+  call->ctx.quic_client_fingerprint = session_ctx.quic_client_fingerprint;
   call->ctx.stream_manager = session_ctx.stream_manager;
   call->ctx.session = session;
   call->ctx.rx_buffer = &call->rx;
