@@ -28,6 +28,7 @@ def main():
     with LspTestClient() as client:
         init = client.initialize()
         caps = init["result"]["capabilities"]
+        assert caps["textDocumentSync"]["openClose"] is True, caps["textDocumentSync"]
         assert caps.get("hoverProvider")
         assert caps.get("definitionProvider")
         assert caps.get("documentSymbolProvider")

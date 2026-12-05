@@ -333,7 +333,6 @@ void LspServer::handle_initialize(const glz::generic& id,
   std::clog << "Handling initialize request" << std::endl;
 
   lsp::InitializeResult result;
-  result.capabilities.textDocumentSync.openClose = 1;
   result.capabilities.textDocumentSync.change = 1; // Full sync for MVP
   result.capabilities.hoverProvider = true;
   result.capabilities.definitionProvider = true;

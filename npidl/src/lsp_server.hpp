@@ -147,7 +147,7 @@ struct SemanticTokensResponse {
 
 struct ServerCapabilities {
   struct TextDocumentSync {
-    int openClose = 1;
+    bool openClose = true;
     int change = 1; // 1=Full, 2=Incremental
   };
 
