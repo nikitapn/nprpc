@@ -6,41 +6,48 @@
     hand-written guides.
   </p>
 
-  <h2>Why NPRPC exists</h2>
+  <h2>What makes NPRPC different</h2>
   <p>
-    In 2014 I was an industrial automation engineer at a marine oil terminal
-    run on Emerson's DeltaV DCS. Working with that system every day made me
-    want to build my own, smaller, for home automation — and a distributed
-    control system needs RPC of some sort.
+    NPRPC is a high-performance, multi-transport RPC framework built around
+    zero-copy flat-buffer serialization, a single type-safe IDL, and
+    first-class streaming across native processes and browsers.
   </p>
-  <p>
-    The first version sat on DCOM, which was fine until I wanted it off
-    Windows. Then omniORB, which was buggy in the way that ruins a weekend:
-    its thread pool would simply stop spawning threads for new connections.
-    In 2020 I watched Bjarne Stroustrup's
-    <a href="https://www.youtube.com/watch?v=ERzENfQ51Ck">“The Beauty and
-    Power of ‘Primitive’ C++”</a> at CppCon, where he writes zero-copy
-    flat-buffer serialization, and it looked simple enough that writing my own
-    RPC stopped sounding crazy.
-  </p>
-  <p>
-    gRPC was the obvious alternative and I did not want it. HTTP/2 is a fine
-    protocol for services behind a load balancer, but that is not what I was
-    building: I wanted zero-copy messages rather than protobuf parsing, calls
-    that need no reply, and eventually a transport that never touches a
-    socket. gRPC has none of those, and it is a large dependency to take on
-    for their absence. So the first NPRPC was TCP with its own framing and
-    not much else. QUIC, an HTTP/3 server, WebSocket, shared memory,
-    TypeScript and Swift all came later.
-  </p>
-  <p>
-    Shared memory is the transport that turned out to matter most. It is what
-    the <a href="https://lavaui.nikitapn.com">Lava</a> compositor and its apps
-    talk over: a round trip takes about 7&nbsp;µs, and calls can be
-    fire-and-forget, with no reply to wait for. One IDL file generates both
-    the compositor's C++ servant and the apps' Swift client, so the two sides
-    cannot drift apart.
-  </p>
+  <ul>
+    <li>
+      <strong>Flat-buffer wire format:</strong> compact binary messages read
+      directly from the buffer with no deserialization overhead, plus
+      fire-and-forget calls when you don't need a reply.
+    </li>
+    <li>
+      <strong>One IDL, three languages:</strong> define your interfaces once in
+      <code>.npidl</code> and generate matching C++, TypeScript, and Swift
+      bindings so servers, native apps, and web clients never drift apart.
+    </li>
+    <li>
+      <strong>Every transport, one API:</strong> talk over Shared Memory
+      (~7&nbsp;µs local IPC, with OS file descriptor passing for pipes,
+      <code>memfd</code>, and DMA-BUF), TCP, QUIC, WebSocket, HTTP/HTTPS,
+      HTTP/3, or WebTransport—without changing your service logic.
+    </li>
+    <li>
+      <strong>First-class streaming:</strong> server (<code>stream&lt;T&gt;</code>),
+      client (<code>client_stream&lt;T&gt;</code>), and bidirectional
+      (<code>bidi_stream&lt;In, Out&gt;</code>) streams with per-stream flow
+      control over every transport, wired directly into C++20 coroutines,
+      TypeScript <code>for await</code>, and Swift <code>AsyncSequence</code>.
+    </li>
+    <li>
+      <strong>Browser-native out of the box:</strong> expose services directly
+      to web apps over WebSocket, HTTP, or WebTransport with
+      <code>host.json</code> discovery, httpOnly cookie auth, and
+      server-rendered pages from the same process.
+    </li>
+    <li>
+      <strong>Built-in runtime telemetry:</strong> stream live traffic, latency
+      histograms, errors, and connection/stream counters over QUIC straight to
+      NPRPC Monitor.
+    </li>
+  </ul>
 </article>
 
 <section class="cards">
