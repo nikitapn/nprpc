@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <nprpc/impl/http_file_cache.hpp>
+#include <nprpc/impl/http_page_cache.hpp>
 #include <nprpc/impl/http_request_throttler.hpp>
 #include <nprpc/impl/telemetry.hpp>
 #include <nprpc/impl/http_rpc_session.hpp>
@@ -366,6 +367,93 @@ handle_request(beast::string_view doc_root,
                                                                     : "POST";
 
     if (page_handler_applies(method_sv, page_path)) {
+      auto serve_cached_page = [&](const CachedPage& cached) {
+        const CachedPage::EncodedVariant* variant = nullptr;
+        if (cached.compressible() && cached.status() != 204 &&
+            cached.status() != 304) {
+          auto const encoding = choose_response_encoding(req, cached.size());
+          if (encoding != ContentEncoding::Identity) {
+            variant = cached.encoded(encoding);
+          }
+        }
+        const std::string_view etag =
+            variant ? std::string_view{variant->etag} : cached.etag();
+
+        if (cached.status() == 200) {
+          if (auto inm = req.find(http::field::if_none_match);
+              inm != req.end() &&
+              if_none_match_matches(
+                  std::string_view(inm->value().data(), inm->value().size()),
+                  etag)) {
+            http::response<http::empty_body> res{http::status::not_modified,
+                                                 req.version()};
+            res.set(http::field::server, BOOST_BEAST_VERSION_STRING);
+            for (const auto& [k, v] : cached.headers()) {
+              if (k == "cache-control") res.set(k, v);
+            }
+            res.set(http::field::etag, etag);
+            if (g_cfg.http_compression_enabled && cached.compressible()) {
+              res.set(http::field::vary, "accept-encoding");
+            }
+            add_alt_svc_header(res);
+            res.keep_alive(req.keep_alive());
+            return counted(std::move(res));
+          }
+        }
+
+        http::response<http::string_body> res{
+            static_cast<http::status>(cached.status()), req.version()};
+        res.set(http::field::server, BOOST_BEAST_VERSION_STRING);
+        for (const auto& [k, v] : cached.headers()) {
+          res.set(k, v);
+        }
+        res.set(http::field::content_type, cached.content_type());
+        res.set(http::field::etag, etag);
+        if (variant) {
+          res.set(http::field::content_encoding,
+                  content_encoding_token(variant->encoding));
+        }
+        if (g_cfg.http_compression_enabled && cached.compressible()) {
+          res.set(http::field::vary, "accept-encoding");
+        }
+        add_alt_svc_header(res);
+        res.keep_alive(req.keep_alive());
+
+        const size_t out_len = variant ? variant->data.size() : cached.size();
+        if (req.method() == http::verb::head) {
+          res.content_length(out_len);
+        } else {
+          if (variant) {
+            res.body().assign(
+                reinterpret_cast<const char*>(variant->data.data()),
+                variant->data.size());
+          } else {
+            res.body().assign(cached.body_view());
+          }
+          res.prepare_payload();
+        }
+        return counted(std::move(res));
+      };
+
+      const bool req_cacheable =
+          g_cfg.http_page_cache_max_bytes > 0 &&
+          (req.method() == http::verb::get ||
+           req.method() == http::verb::head) &&
+          req.find(http::field::authorization) == req.end() &&
+          req.find("hx-request") == req.end() &&
+          !([&] {
+            auto it = req.find(http::field::cache_control);
+            return it != req.end() &&
+                   request_bypasses_page_cache(
+                       std::string_view(it->value().data(), it->value().size()));
+          })();
+
+      if (req_cacheable) {
+        if (auto cached = get_page_cache().get(target_sv)) {
+          return serve_cached_page(*cached);
+        }
+      }
+
       std::map<std::string, std::string> headers;
       for (const auto& field : req) {
         headers[to_lower_copy(field.name_string())] = std::string(field.value());
@@ -375,6 +463,14 @@ handle_request(beast::string_view doc_root,
                                       std::string(req.body()),
                                       remote_ip.to_string());
       if (page) {
+        PageCacheControl cc;
+        if (req_cacheable && is_page_response_cacheable(*page, cc)) {
+          auto cached = CachedPage::create(std::move(*page), cc.ttl,
+                                           cc.stale_while_revalidate);
+          get_page_cache().put(std::string(target_sv), cached);
+          return serve_cached_page(*cached);
+        }
+
         http::response<http::string_body> res{
             static_cast<http::status>(page->status), req.version()};
         res.set(http::field::server, BOOST_BEAST_VERSION_STRING);

@@ -10,6 +10,7 @@
 #include <nprpc/impl/ssl.hpp>
 #include <nprpc/impl/http_compression.hpp>
 #include <nprpc/impl/http_file_cache.hpp>
+#include <nprpc/impl/http_page_cache.hpp>
 #include <nprpc/impl/http_request_throttler.hpp>
 #include <nprpc/impl/http_rpc_session.hpp>
 #include <nprpc/impl/http_utils.hpp>
@@ -510,6 +511,7 @@ struct Http3Stream {
   std::pmr::string response_content_type{alloc_}; // Store response content-type for lifetime
   PreparedResponseHeaders response_headers;
   CachedFileGuard cached_file;
+  std::shared_ptr<const CachedPage> cached_page;
   const uint8_t* response_data = nullptr;
   size_t response_len = 0;
   size_t response_offset = 0; // How much has been sent
@@ -705,6 +707,8 @@ private:
   // no handler is installed or it declines, so the caller falls through.
   std::optional<nprpc::PageResponse> try_render_page(Http3Stream* stream);
   int send_page_response(Http3Stream* stream, nprpc::PageResponse&& page);
+  int send_cached_page_response(Http3Stream* stream,
+                                std::shared_ptr<const CachedPage> page);
 
   // RPC Handling
   int handle_rpc_request(Http3Stream* stream);
@@ -2587,8 +2591,36 @@ int Http3Connection::start_response(Http3Stream* stream)
   if (stream->method == "GET" || stream->method == "HEAD") {
     // In-process page rendering (see nprpc/page_handler.hpp).  nullopt
     // falls through to static file serving.
-    if (auto page = try_render_page(stream)) {
-      return send_page_response(stream, std::move(*page));
+    const auto [page_path, page_query] =
+        nprpc::impl::split_page_target(std::string_view(stream->path));
+    if (nprpc::impl::page_handler_applies(std::string_view(stream->method),
+                                          page_path)) {
+      const bool req_cacheable =
+          g_cfg.http_page_cache_max_bytes > 0 &&
+          !find_stream_header(stream->headers, "authorization") &&
+          !find_stream_header(stream->headers, "hx-request") &&
+          !([&] {
+            const auto* cc = find_stream_header(stream->headers, "cache-control");
+            return cc && request_bypasses_page_cache(std::string_view(*cc));
+          })();
+
+      if (req_cacheable) {
+        if (auto cached =
+                get_page_cache().get(std::string_view(stream->path))) {
+          return send_cached_page_response(stream, std::move(cached));
+        }
+      }
+
+      if (auto page = try_render_page(stream)) {
+        PageCacheControl cc;
+        if (req_cacheable && is_page_response_cacheable(*page, cc)) {
+          auto cached = CachedPage::create(std::move(*page), cc.ttl,
+                                           cc.stale_while_revalidate);
+          get_page_cache().put(std::string(stream->path), cached);
+          return send_cached_page_response(stream, std::move(cached));
+        }
+        return send_page_response(stream, std::move(*page));
+      }
     }
 
     // Serve static file
@@ -2953,6 +2985,121 @@ int Http3Connection::send_page_response(Http3Stream* stream,
   stream->pending_page_headers = std::move(extra);
   return send_dynamic_response(stream, status, content_type,
                                std::move(page.body));
+}
+
+int Http3Connection::send_cached_page_response(
+    Http3Stream* stream,
+    std::shared_ptr<const CachedPage> page)
+{
+  stream->cached_page = std::move(page);
+  const auto& cached = *stream->cached_page;
+
+  const CachedPage::EncodedVariant* variant = nullptr;
+  if (cached.compressible() && cached.status() != 204 &&
+      cached.status() != 304) {
+    const auto encoding = choose_response_encoding(stream, cached.size());
+    if (encoding != ContentEncoding::Identity) {
+      variant = cached.encoded(encoding);
+    }
+  }
+
+  const std::string_view etag =
+      variant ? std::string_view{variant->etag} : cached.etag();
+
+  constexpr uint8_t ncnv =
+      NGHTTP3_NV_FLAG_NO_COPY_NAME | NGHTTP3_NV_FLAG_NO_COPY_VALUE;
+
+  // Conditional GET/HEAD -> 304 Not Modified
+  if (cached.status() == 200) {
+    if (const auto* inm = find_stream_header(stream->headers, "if-none-match");
+        inm && if_none_match_matches(*inm, etag)) {
+      auto& headers = stream->response_headers;
+      headers.headers.clear();
+      push_static_header(headers, ":status", "304");
+      push_static_header(headers, "server", "nprpc-http3/1.0");
+      for (const auto& [k, v] : cached.headers()) {
+        if (k == "cache-control") {
+          headers.headers.push_back({
+              .name = reinterpret_cast<uint8_t*>(const_cast<char*>(k.data())),
+              .value = reinterpret_cast<uint8_t*>(const_cast<char*>(v.data())),
+              .namelen = k.size(),
+              .valuelen = v.size(),
+              .flags = ncnv,
+          });
+        }
+      }
+      headers.headers.push_back({
+          .name = reinterpret_cast<uint8_t*>(const_cast<char*>("etag")),
+          .value = reinterpret_cast<uint8_t*>(const_cast<char*>(etag.data())),
+          .namelen = 4,
+          .valuelen = etag.size(),
+          .flags = ncnv,
+      });
+      if (g_cfg.http_compression_enabled && cached.compressible()) {
+        push_static_header(headers, "vary", "accept-encoding");
+      }
+      log_http3_response_submit("cached-page-304", stream, 304, "", 0);
+      int rv = nghttp3_conn_submit_response(httpconn_, stream->stream_id,
+                                            headers.headers.data(),
+                                            headers.headers.size(), nullptr);
+      if (rv != 0) {
+        NPRPC_HTTP3_ERROR("nghttp3_conn_submit_response: {}",
+                          nghttp3_strerror(rv));
+        return -1;
+      }
+      return 0;
+    }
+  }
+
+  stream->response_data = variant ? variant->data.data() : cached.data();
+  stream->response_len = variant ? variant->data.size() : cached.size();
+  stream->response_offset = 0;
+
+  auto& headers = make_response_headers(stream, cached.status(),
+                                        cached.content_type(),
+                                        stream->response_len, false);
+
+  for (const auto& [k, v] : cached.headers()) {
+    headers.headers.push_back({
+        .name = reinterpret_cast<uint8_t*>(const_cast<char*>(k.data())),
+        .value = reinterpret_cast<uint8_t*>(const_cast<char*>(v.data())),
+        .namelen = k.size(),
+        .valuelen = v.size(),
+        .flags = ncnv,
+    });
+  }
+  headers.headers.push_back({
+      .name = reinterpret_cast<uint8_t*>(const_cast<char*>("etag")),
+      .value = reinterpret_cast<uint8_t*>(const_cast<char*>(etag.data())),
+      .namelen = 4,
+      .valuelen = etag.size(),
+      .flags = ncnv,
+  });
+  if (variant) {
+    push_static_header(headers, "content-encoding",
+                       content_encoding_token(variant->encoding));
+  }
+  if (g_cfg.http_compression_enabled && cached.compressible()) {
+    push_static_header(headers, "vary", "accept-encoding");
+  }
+
+  nghttp3_data_reader dr{
+      .read_data = http_read_data_cb,
+  };
+
+  log_http3_response_submit("cached-page", stream, cached.status(),
+                            cached.content_type(), stream->response_len);
+
+  const bool no_body = stream->method == "HEAD" || stream->response_len == 0;
+  int rv = nghttp3_conn_submit_response(httpconn_, stream->stream_id,
+                                        headers.headers.data(),
+                                        headers.headers.size(),
+                                        no_body ? nullptr : &dr);
+  if (rv != 0) {
+    NPRPC_HTTP3_ERROR("nghttp3_conn_submit_response: {}", nghttp3_strerror(rv));
+    return -1;
+  }
+  return 0;
 }
 
 PreparedResponseHeaders&

@@ -29,6 +29,9 @@
 // CPU are not worth it there.
 #define NPRPC_DEFAULT_HTTP_COMPRESSION_ENABLED false
 #define NPRPC_DEFAULT_HTTP_COMPRESSION_MIN_SIZE 256
+// In-memory LRU budget for Cache-Control-eligible PageHandler responses.
+// 0 disables page response caching.
+#define NPRPC_DEFAULT_HTTP_PAGE_CACHE_MAX_BYTES (64 * 1024 * 1024)
 #define NPRPC_DEFAULT_QUIC_MAX_CONNECTIONS 10000
 #define NPRPC_DEFAULT_QUIC_MAX_CONNECTIONS_PER_IP 256
 #define NPRPC_DEFAULT_QUIC_NEW_CONNECTIONS_PER_IP_PER_SECOND 50

@@ -405,6 +405,28 @@ target_link_libraries(test_http_compression
 )
 
 add_test(NAME HttpCompression COMMAND test_http_compression)
+
+add_executable(test_http_page_cache
+  src/test_http_page_cache.cpp
+  ../src/http/http_page_cache.cpp
+  ../src/http/http_compression.cpp
+)
+
+target_include_directories(test_http_page_cache
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include
+)
+
+target_link_libraries(test_http_page_cache
+  PRIVATE
+    zlibstatic
+    brotlienc
+    brotlidec
+    GTest::gtest
+    GTest::gtest_main
+)
+
+add_test(NAME HttpPageCache COMMAND test_http_page_cache)
 endif() # NPRPC_ENABLE_HTTP
 
 # HTTP/3 Shell Script Tests (requires server to be started manually or via wrapper)

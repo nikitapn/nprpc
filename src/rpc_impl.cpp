@@ -18,6 +18,9 @@
 #include <nprpc/impl/ssl.hpp>
 #include <boost/asio/ssl/context.hpp>
 #endif
+#if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
+#include <nprpc/impl/http_page_cache.hpp>
+#endif
 #include "logging.hpp"
 #include <nprpc_nameserver.hpp>
 
@@ -393,6 +396,10 @@ NPRPC_API Rpc* RpcBuilderBase::build()
       cfg_->http_webtransport_stream_opens_burst;
   g_cfg.watch_files = cfg_->watch_files;
   g_cfg.page_handler = cfg_->page_handler;
+  g_cfg.http_page_cache_max_bytes = cfg_->http_page_cache_max_bytes;
+#if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
+  get_page_cache().set_max_memory(g_cfg.http_page_cache_max_bytes);
+#endif
   g_cfg.quic_cert_file = cfg_->quic_cert_file;
   g_cfg.quic_key_file = cfg_->quic_key_file;
   g_cfg.quic_client_ca_file = cfg_->quic_client_ca_file;
@@ -675,6 +682,31 @@ bool reload_certificates()
 #endif
 
   return ok;
+}
+
+void invalidate_page_cache(std::string_view target)
+{
+#if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
+  impl::get_page_cache().invalidate(target);
+#else
+  (void)target;
+#endif
+}
+
+void invalidate_page_cache_prefix(std::string_view prefix)
+{
+#if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
+  impl::get_page_cache().invalidate_prefix(prefix);
+#else
+  (void)prefix;
+#endif
+}
+
+void clear_page_cache()
+{
+#if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
+  impl::get_page_cache().clear();
+#endif
 }
 
 } // namespace nprpc

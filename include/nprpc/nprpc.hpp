@@ -68,6 +68,18 @@ constexpr oid_t invalid_object_id = std::numeric_limits<oid_t>::max();
  */
 NPRPC_API bool reload_certificates();
 
+/// Evict a single rendered page from the in-process HTTP page cache
+/// (exact target, e.g. "/article/desktop-tour"). Safe to call from any thread.
+NPRPC_API void invalidate_page_cache(std::string_view target);
+
+/// Evict all cached pages whose target starts with @p prefix
+/// (e.g. "/article/"). Safe to call from any thread.
+NPRPC_API void invalidate_page_cache_prefix(std::string_view prefix);
+
+/// Evict every entry from the in-process HTTP page cache.
+/// Safe to call from any thread.
+NPRPC_API void clear_page_cache();
+
 namespace impl {
 
 class RpcImpl;
@@ -693,6 +705,7 @@ struct BuildConfig {
   // In-process page renderer; see
   // RpcBuilderHttp::with_page_handler.
   PageHandler page_handler;
+  size_t http_page_cache_max_bytes = NPRPC_DEFAULT_HTTP_PAGE_CACHE_MAX_BYTES;
   bool watch_files = NPRPC_DEFAULT_WATCH_FILES; // Enable inotify-based cache invalidation (dev mode)
 
   // QUIC settings
@@ -1058,6 +1071,18 @@ public:
   RpcBuilderHttp& with_page_handler(PageHandler handler) noexcept
   {
     cfg_->page_handler = std::move(handler);
+    return *this;
+  }
+
+  /// Configure the in-memory LRU cache for rendered PageHandler responses
+  /// (HTTP/1.1 and HTTP/3). Only GET/HEAD responses whose Cache-Control allows
+  /// shared caching (`s-maxage` or `max-age`, without `private`/`no-store`/
+  /// `no-cache`/`Set-Cookie`) are stored; compressed variants (`br`/`gzip`/
+  /// `deflate`) are built lazily once and served zero-copy. Pass 0 to disable.
+  RpcBuilderHttp& page_cache(
+      size_t max_bytes = NPRPC_DEFAULT_HTTP_PAGE_CACHE_MAX_BYTES) noexcept
+  {
+    cfg_->http_page_cache_max_bytes = max_bytes;
     return *this;
   }
 

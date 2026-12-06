@@ -149,7 +149,10 @@ public struct DocsSite: Sendable {
         guard let html = library.render(layout, withTemplate: "layout") else {
             return templateMissing("layout")
         }
-        return PageResponse(html: html, status: status)
+        let headers: [String: String] = status == 200 && query.isEmpty
+            ? ["cache-control": "public, max-age=300, stale-while-revalidate=60"]
+            : [:]
+        return PageResponse(html: html, status: status, headers: headers)
     }
 
     private func render(_ template: String, _ view: Any) -> PageResponse {

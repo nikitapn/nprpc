@@ -408,6 +408,7 @@ if(NPRPC_ENABLE_HTTP OR NPRPC_ENABLE_HTTP3)
     src/http/http_rpc_session.cpp
     src/http/http_file_cache.cpp
     src/http/http_file_watcher.cpp
+    src/http/http_page_cache.cpp
     src/http/page_dispatch.cpp
   )
 endif()

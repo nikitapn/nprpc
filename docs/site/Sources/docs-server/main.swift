@@ -61,6 +61,7 @@ do {
         }
     }
     let builder = http
+        .compression()
         .withPageHandler { site.handle($0) }
         .rootDir(root + "/web")
     if let clients = env["DOCS_TELEMETRY_CLIENTS"] {
