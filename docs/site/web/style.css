@@ -139,17 +139,97 @@ main { padding: 2rem 2.5rem 4rem; min-width: 0; }
 /* htmx adds this class while a request is in flight */
 main.htmx-request { opacity: 0.6; transition: opacity 120ms 80ms; }
 
+.sidebar li a[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* The burger: three bars, a cross while the drawer is open. Shown only where
+   the drawer exists (narrow, with a script to open it). */
+.nav-toggle {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin: 0 -0.25rem 0 -0.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+@media (hover: hover) { .nav-toggle:hover { background: var(--accent-soft); } }
+.nav-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nav-toggle path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.nav-toggle .cross, .nav-open .nav-toggle .bars { display: none; }
+.nav-open .nav-toggle .cross { display: inline; }
+
 @media (max-width: 52rem) {
   .shell { grid-template-columns: 1fr; }
-  .sidebar {
+  main { padding: 1.5rem 1.25rem 3rem; }
+  .topbar { gap: 0.75rem; padding: 0.6rem 1rem; }
+
+  /* Without JavaScript: the sidebar as a list above the page, as before. */
+  html:not(.js) .sidebar {
     position: static;
     max-height: none;
     padding: 1rem 1.5rem 0;
     border-bottom: 1px solid var(--border);
   }
-  .sidebar ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
-  main { padding: 1.5rem 1.25rem 3rem; }
-  .topbar { gap: 1rem; padding: 0.75rem 1rem; }
+  html:not(.js) .sidebar ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+
+  /* With it: a drawer from the left, under the sticky top bar. Hidden by
+     visibility as well as by being off screen, so its links leave the tab
+     order and screen readers skip it; the visibility change waits for the
+     slide-out to finish. */
+  .js .nav-toggle { display: flex; }
+  .js .sidebar {
+    position: fixed;
+    top: var(--topbar-h, 3.6rem);
+    bottom: 0;
+    left: 0;
+    z-index: 9;
+    width: min(20rem, 85vw);
+    /* Stretch between top and bottom and scroll inside. The wide layout's
+       align-self: start applies to a fixed box too: it would size to its
+       links, and when those are taller than the screen Chrome slides the
+       whole box up to fit, under the top bar. */
+    align-self: stretch;
+    max-height: none;
+    padding: 1.25rem 1rem 2rem 1.25rem;
+    font-size: 1rem;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    box-shadow: 0 0 32px rgb(0 0 0 / 25%);
+    overscroll-behavior: contain;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 220ms ease, visibility 0s linear 220ms;
+  }
+  .js.nav-open .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform 220ms ease;
+  }
+  /* Thumb-sized rows. */
+  .js .sidebar li a { padding: 0.5rem 0.75rem; }
+  .nav-backdrop {
+    position: fixed;
+    inset: var(--topbar-h, 3.6rem) 0 0 0;
+    z-index: 8;
+    background: rgb(0 0 0 / 45%);
+    animation: nav-fade 220ms ease;
+  }
+  .nav-open body { overflow: hidden; }
+}
+@keyframes nav-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .js .sidebar, .js.nav-open .sidebar { transition: none; }
+  .nav-backdrop { animation: none; }
 }
 
 /* ---- page parts ------------------------------------------------------- */

@@ -42,6 +42,7 @@ do {
     let store = try DocsStore(path: apiPath)
     let site = try DocsSite(store: store,
                             templateDirectory: root + "/templates",
+                            staticDirectory: root + "/web",
                             hotReload: env["DOCS_TEMPLATE_RELOAD"] == "1")
 
     var http = RpcBuilder()

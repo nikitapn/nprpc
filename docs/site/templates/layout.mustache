@@ -4,7 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{{title}}</title>
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css{{#styleVersion}}?v={{styleVersion}}{{/styleVersion}}" />
+  {{! Before first paint: the drawer styles apply only where a script can
+      open it, so without JavaScript the sidebar stays a plain list. }}
+  <script>document.documentElement.classList.add('js')</script>
   <script src="/vendor/htmx.min.js" defer></script>
   <script type="module" src="/code.js"></script>
 </head>
@@ -13,6 +16,14 @@
     boosted link share one cached response; only main's children are swapped. }}
 <body hx-boost="true" hx-target="#content" hx-select="#content > *" hx-swap="innerHTML show:window:top">
   <header class="topbar">
+    {{! Narrow screens only: the sidebar becomes a drawer behind this. }}
+    <button class="nav-toggle" type="button" aria-controls="sidebar"
+            aria-expanded="false" aria-label="Open navigation">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+        <path class="bars" d="M4 7h16M4 12h16M4 17h16" />
+        <path class="cross" d="M6 6l12 12M18 6L6 18" />
+      </svg>
+    </button>
     <a class="brand" href="/">NPRPC <span>docs</span></a>
     <form class="search" action="/search" method="get" role="search">
       <input type="search" name="q" value="{{query}}" placeholder="Search the API…"
@@ -24,7 +35,7 @@
   </header>
 
   <div class="shell">
-    <nav class="sidebar" aria-label="Documentation">
+    <nav class="sidebar" id="sidebar" aria-label="Documentation">
       <h2>API</h2>
       <ul>
         {{#langs}}<li><a href="{{url}}">{{title}}</a></li>{{/langs}}
@@ -35,14 +46,60 @@
       </ul>
     </nav>
 
+    <div class="nav-backdrop" hidden></div>
+
     <main id="content">{{{content}}}</main>
   </div>
 
   <script>
+    // The sidebar as a drawer on narrow screens. Open and closed is a class
+    // on <html>, so the CSS decides what that looks like at each width and a
+    // wide window simply ignores it.
+    const root = document.documentElement;
+    const toggle = document.querySelector('.nav-toggle');
+    const sidebar = document.getElementById('sidebar');
+    const backdrop = document.querySelector('.nav-backdrop');
+    const narrow = matchMedia('(max-width: 52rem)');
+    function setNav(open, { focus = false } = {}) {
+      if (open === root.classList.contains('nav-open')) return;
+      // The drawer hangs below the top bar, whose height depends on the
+      // width (the search box can wrap), so measure rather than assume.
+      root.style.setProperty('--topbar-h',
+        document.querySelector('.topbar').getBoundingClientRect().height + 'px');
+      root.classList.toggle('nav-open', open);
+      backdrop.hidden = !open;
+      toggle.setAttribute('aria-expanded', open);
+      toggle.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+      if (open && focus) (sidebar.querySelector('[aria-current]') || sidebar.querySelector('a'))?.focus();
+      if (!open && focus) toggle.focus();
+    }
+    toggle.addEventListener('click', (e) => setNav(!root.classList.contains('nav-open'),
+                                                   { focus: e.detail === 0 }));
+    backdrop.addEventListener('click', () => setNav(false));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && root.classList.contains('nav-open')) setNav(false, { focus: true });
+    });
+    // A link in the drawer navigates through htmx and the page stays; close
+    // it so the reader sees where they went.
+    sidebar.addEventListener('click', (e) => { if (e.target.closest('a')) setNav(false); });
+    narrow.addEventListener('change', () => setNav(false));
+
+    // The sidebar is outside #content, so htmx never re-renders it: mark the
+    // current page here, on load and after each navigation.
+    function markCurrent() {
+      for (const a of sidebar.querySelectorAll('a')) {
+        if (a.getAttribute('href') === location.pathname) a.setAttribute('aria-current', 'page');
+        else a.removeAttribute('aria-current');
+      }
+    }
+    markCurrent();
+    addEventListener('popstate', markCurrent);
+
     // After htmx navigation: close the search dropdown, and scroll to the
     // #anchor a member link points at (a plain swap only scrolls to top).
     document.addEventListener('htmx:afterSettle', (e) => {
       if (e.detail.target.id !== 'content') return;
+      markCurrent();
       document.getElementById('search-results').innerHTML = '';
       const id = decodeURIComponent(location.hash.slice(1));
       const el = id && document.getElementById(id);

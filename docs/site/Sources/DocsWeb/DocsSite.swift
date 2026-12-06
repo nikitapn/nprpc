@@ -48,10 +48,26 @@ public struct DocsSite: Sendable {
 
     private let store: DocsStore
     private let library: TemplateLibrary
+    /// A hash of the stylesheet, appended to its URL. The file is served with
+    /// a long max-age, so without it a returning reader gets this deploy's
+    /// HTML on the last deploy's CSS until their copy expires. The static
+    /// root ignores the query.
+    private let styleVersion: String
 
-    public init(store: DocsStore, templateDirectory: String, hotReload: Bool = false) throws {
+    public init(store: DocsStore, templateDirectory: String, staticDirectory: String? = nil,
+                hotReload: Bool = false) throws {
         self.store = store
+        self.styleVersion = staticDirectory.flatMap {
+            FileManager.default.contents(atPath: $0 + "/style.css")
+        }.map(Self.shortHash) ?? ""
         self.library = try TemplateLibrary(directory: templateDirectory, hotReload: hotReload)
+    }
+
+    /// FNV-1a, 32 bits in hex: enough to tell two versions of one file apart.
+    private static func shortHash(_ data: Data) -> String {
+        var h: UInt32 = 2_166_136_261
+        for byte in data { h = (h ^ UInt32(byte)) &* 16_777_619 }
+        return String(h, radix: 16)
     }
 
     public var templateNames: [String] { library.templateNames }
@@ -136,7 +152,7 @@ public struct DocsSite: Sendable {
         let layout = LayoutView(
             title: fullTitle, content: content,
             langs: Language.all.map { NavItem(title: $0.title, url: "/api/" + $0.id) },
-            guides: guideNav(index), query: query)
+            guides: guideNav(index), query: query, styleVersion: styleVersion)
         guard let html = library.render(layout, withTemplate: "layout") else {
             return templateMissing("layout")
         }

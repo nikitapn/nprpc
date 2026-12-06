@@ -24,6 +24,7 @@ struct LayoutView {
     let langs: [NavItem]
     let guides: [NavItem]
     let query: String
+    let styleVersion: String
 }
 
 struct ParamView {
