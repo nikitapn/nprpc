@@ -8,16 +8,17 @@
   <script src="/vendor/htmx.min.js" defer></script>
   <script type="module" src="/code.js"></script>
 </head>
-{{! Links anywhere in the page load into #content and push the URL; the
-    server answers those requests with the page body alone. }}
-<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top">
+{{! Links anywhere in the page load into #content and push the URL. The
+    server sends the whole document either way, so a direct load and a
+    boosted link share one cached response; only main's children are swapped. }}
+<body hx-boost="true" hx-target="#content" hx-select="#content > *" hx-swap="innerHTML show:window:top">
   <header class="topbar">
     <a class="brand" href="/">NPRPC <span>docs</span></a>
     <form class="search" action="/search" method="get" role="search">
       <input type="search" name="q" value="{{query}}" placeholder="Search the API…"
              autocomplete="off" aria-label="Search the API"
-             hx-get="/search" hx-trigger="input changed delay:150ms, search"
-             hx-target="#search-results" hx-swap="innerHTML" hx-push-url="false" />
+             hx-get="/search/suggestions" hx-trigger="input changed delay:150ms, search"
+             hx-target="#search-results" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" />
       <div id="search-results" class="search-results"></div>
     </form>
   </header>

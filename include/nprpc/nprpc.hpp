@@ -1079,6 +1079,12 @@ public:
   /// shared caching (`s-maxage` or `max-age`, without `private`/`no-store`/
   /// `no-cache`/`Set-Cookie`) are stored; compressed variants (`br`/`gzip`/
   /// `deflate`) are built lazily once and served zero-copy. Pass 0 to disable.
+  ///
+  /// The key is the request target alone: a response that `Vary`s on
+  /// anything but `Accept-Encoding` is never stored. A handler that answers
+  /// one URL in two shapes (an htmx fragment and a full page, say) must say
+  /// so with `Vary`, or better, answer with one shape and let the client
+  /// select from it (`hx-select`).
   RpcBuilderHttp& page_cache(
       size_t max_bytes = NPRPC_DEFAULT_HTTP_PAGE_CACHE_MAX_BYTES) noexcept
   {

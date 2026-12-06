@@ -33,12 +33,15 @@ on the next request. A broken file keeps the last good copy and logs why.
   of a free function share a page.
 - `/guide/<name>`: `docs/<name>.md`. Links between guides are rewritten to
   these URLs.
-- `/search?q=`: the header box fetches a short list as you type, and
-  submitting the form shows the full results page.
+- `/search?q=`: the full results page, for a submitted search.
+- `/search/suggestions?q=`: the header box fetches a short list as you type.
 
-Every link is boosted by htmx. The server answers an `HX-Request` with the
-page body alone, and `#content` is swapped in place. A request without htmx,
-or a history restore, gets the whole page.
+Every link is boosted by htmx, and `#content` is swapped in place. The server
+answers every request with the whole page and htmx picks `#content`'s children
+out of it (`hx-select`). One shape per URL is what lets a direct load and a
+boosted link share one cached response, in the browser and in NPRPC's page
+cache; answering `HX-Request` with a fragment put a cached full page inside
+`#content`.
 
 Inline code in docs that names exactly one symbol, like `` `PoaBuilder` `` or
 `` `PoaBuilder::build()` ``, becomes a link to it. Doc comments resolve names

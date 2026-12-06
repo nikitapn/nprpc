@@ -2598,7 +2598,6 @@ int Http3Connection::start_response(Http3Stream* stream)
       const bool req_cacheable =
           g_cfg.http_page_cache_max_bytes > 0 &&
           !find_stream_header(stream->headers, "authorization") &&
-          !find_stream_header(stream->headers, "hx-request") &&
           !([&] {
             const auto* cc = find_stream_header(stream->headers, "cache-control");
             return cc && request_bypasses_page_cache(std::string_view(*cc));

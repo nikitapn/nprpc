@@ -440,7 +440,6 @@ handle_request(beast::string_view doc_root,
           (req.method() == http::verb::get ||
            req.method() == http::verb::head) &&
           req.find(http::field::authorization) == req.end() &&
-          req.find("hx-request") == req.end() &&
           !([&] {
             auto it = req.find(http::field::cache_control);
             return it != req.end() &&
