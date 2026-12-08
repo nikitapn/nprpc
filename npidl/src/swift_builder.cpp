@@ -915,10 +915,13 @@ void SwiftBuilder::emit_client_proxy(AstInterfaceDecl* ifs)
     }
 
     // Client proxy method signatures:
-    // - Unreliable (fire-and-forget): `func foo() async`
+    // - Unreliable (fire-and-forget): `func foo()`, synchronous. It writes the
+    //   message and returns; nothing is awaited, so an `async` here only made
+    //   callers start a Task to send it — and separate Tasks may send in any
+    //   order, which reorders calls the transport would have kept in order.
     // - Reliable: `func foo() async throws` (non-blocking, cooperative-thread-safe)
     if (!fn->is_reliable) {
-      out << ") async";
+      out << ")";
     } else {
       out << ") async throws";
     }
@@ -1455,11 +1458,19 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
 
     out << bl() << "case " << fn->idx << ": // " << fn->name << "\n" << bb(false);
 
+    // How this case refuses a malformed call. An [unreliable] caller is not
+    // waiting for anything, so it gets nothing: the buffer is emptied, and an
+    // empty buffer is what tells the dispatch callback there is no reply (it
+    // would otherwise copy the request back to the client as one).
+    const std::string refuse = fn->is_reliable
+        ? "makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Error_BadInput)"
+        : "buffer.consume(buffer.size)";
+
     // Safety check for untrusted interfaces before unmarshalling
     if (!ifs->trusted && fn->in_s) {
       out << bl() << "// Validate input buffer for untrusted interface\n";
       out << bl() << "guard check_" << make_safety_check_name(fn->in_s) << "(buffer: data, bufferSize: buffer.size, offset: " << get_arguments_offset() << ") else " << bb();
-      out << bl() << "makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Error_BadInput)\n";
+      out << bl() << refuse << "\n";
       out << bl() << "return\n";
       out << eb() << "\n";
     }
@@ -1481,7 +1492,7 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
         out << bl() << "do {\n";
         out << bl() << "  ia = try " << ns(fn->in_s->nm) << "unmarshal_" << fn->in_s->name << "(buffer: data, offset: " << get_arguments_offset() << ", endpoint: remoteEndpoint)\n";
         out << bl() << "} catch {\n";
-        out << bl() << "  makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Error_BadInput)\n";
+        out << bl() << "  " << refuse << "\n";
         out << bl() << "  return\n";
         out << bl() << "}\n";
       } else {
@@ -1496,7 +1507,7 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
         if (fn->in_s->fields[i]->type->id != FieldType::Fd)
           continue;
         out << bl() << "guard let __fd_" << i + 1 << " = buffer.takeFD(ia._" << i + 1 << ") else " << bb();
-        out << bl() << "makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Error_BadInput)\n";
+        out << bl() << refuse << "\n";
         out << bl() << "return\n";
         out << eb() << "\n";
       }
@@ -1581,10 +1592,14 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
 
     // Marshal output
     if (!fn->out_s) {
-      // [unreliable] fire-and-forget: client never waits — leave buffer empty.
       if (fn->is_reliable) {
         out << bl() << "// Send success\n";
         out << bl() << "makeSimpleAnswer(buffer: buffer, messageId: impl.MessageId.Success)\n";
+      } else {
+        // [unreliable]: no reply. The buffer still holds the request, and the
+        // dispatch callback sends whatever is left in it, so empty it.
+        out << bl() << "// No reply: the caller is not waiting\n";
+        out << bl() << "buffer.consume(buffer.size)\n";
       }
     } else {
       if (fn->out_s->flat) {

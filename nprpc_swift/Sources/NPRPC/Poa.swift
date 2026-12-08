@@ -282,6 +282,9 @@ private let globalServantDispatch: @convention(c) (UnsafeMutableRawPointer?, Uns
 
     // Copy response into C++ tx_buffer (session owns the send path).
     // For the owned/TCP wrap path, buffer.handle is rxBuffer itself.
+    // An empty buffer is no reply: generated dispatch empties it for
+    // `[unreliable]` methods, whose caller waits for nothing. Left full, it
+    // would still hold the request, and that would go back as a "reply".
     let responseSize = buffer.size
     if responseSize > 0 {
         let txSizeBefore = nprpc_flatbuffer_size(txBuffer)
