@@ -1517,7 +1517,7 @@ void SwiftBuilder::emit_servant_base(AstInterfaceDecl* ifs)
     // buffer, which shadows `buffer` below.
     if (fn->is_coroutine) {
       if (fn->in_s)
-        out << bl() << "nonisolated(unsafe) let __ia = ia\n";
+        out << bl() << "let __ia = ia\n";
       out << bl() << "guard let __call = NPRPCDeferredCall.begin() else { return }\n";
       out << bl() << "__call.start { [self] buffer in\n" << bb(false);
     }
