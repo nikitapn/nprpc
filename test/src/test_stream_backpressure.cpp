@@ -30,6 +30,8 @@
 #include <nprpc/impl/shared_memory_channel.hpp>
 #include <nprpc/impl/stream_manager.hpp>
 #include <nprpc/session_context.h>
+#include <nprpc/stream_reader.hpp>
+#include <nprpc/stream_writer.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -86,7 +88,120 @@ struct BareManager {
 
 const std::vector<uint8_t> kChunk(64, 0xAB);
 
+StreamWriter<uint32_t> numbered_chunks(uint32_t count)
+{
+  for (uint32_t i = 1; i <= count; ++i)
+    co_yield i;
+}
+
 } // namespace
+
+// Use the real reader and writer with a transport that loses every 100th
+// packet. Crediting only consumed chunks used to strand the writer at 1712.
+TEST(StreamBackpressure, LostDatagramsDoNotDrainTheWindow)
+{
+  BareManager tx, rx;
+  const auto id = impl::StreamManager::generate_stream_id(true);
+  constexpr auto window = impl::StreamManager::kDefaultReaderWindow;
+  auto writer = std::make_unique<StreamWriter<uint32_t>>(numbered_chunks(2000));
+  writer->set_manager(tx.mgr.get(), id);
+  tx.mgr->register_stream(id, std::move(writer), true, window);
+  StreamReader<uint32_t> reader(rx.ctx, id, window);
+  rx.mgr->set_reader_unreliable(id, true);
+  rx.mgr->set_send_callback([&](flat_buffer&& fb) {
+    impl::flat::StreamWindowUpdate_Direct grant(fb, sizeof(impl::flat::Header));
+    tx.mgr->on_window_update(id, grant.credits());
+    return true;
+  });
+  uint32_t sent = 0, received = 0;
+  tx.mgr->set_send_callback([](flat_buffer&&) { return true; });
+  tx.mgr->set_send_datagram_callback([&](flat_buffer&& fb) {
+    if (++sent % 100 != 0) {
+      rx.mgr->on_chunk_received(std::move(fb));
+      EXPECT_EQ(reader.read_next(), sent);
+      ++received;
+    }
+    return true;
+  });
+  tx.start(id);
+  EXPECT_EQ(sent, 2000u);
+  EXPECT_EQ(received, 1980u);
+  rx.mgr->on_stream_complete(id, 1999);
+  tx.mgr->cancel_all();
+}
+
+TEST(StreamBackpressure, ExternalDatagramWriterSurvivesAnEntireLostWindow)
+{
+  BareManager tx;
+  const auto id = impl::StreamManager::generate_stream_id(true);
+  unsigned attempts = 0, callbacks = 0, failures = 0;
+  // No reader grants at all. Also exercise one local transport refusal.
+  tx.mgr->set_send_datagram_callback([&](flat_buffer&&) { return ++attempts != 3; });
+  tx.mgr->register_external_writer(id, 2);
+  tx.start(id);
+  for (unsigned i = 0; i < 100; ++i)
+    tx.mgr->write_chunk_or_queue(id, kChunk, i, [&](bool ok) {
+      ++callbacks;
+      if (!ok) ++failures;
+    });
+  EXPECT_EQ(attempts, 100u);
+  EXPECT_EQ(callbacks, 100u);
+  EXPECT_EQ(failures, 1u);
+  tx.mgr->cancel_all();
+}
+
+TEST(StreamBackpressure, DatagramsBeforeInitReplyAreBounded)
+{
+  BareManager tx;
+  const auto id = impl::StreamManager::generate_stream_id(true);
+  constexpr auto limit = impl::StreamManager::kMaxParkedWrites;
+  size_t sent = 0;
+  tx.mgr->set_send_datagram_callback([&](flat_buffer&&) { ++sent; return true; });
+  for (size_t i = 0; i < limit; ++i)
+    ASSERT_TRUE(tx.mgr->send_chunk(id, kChunk, i));
+  EXPECT_FALSE(tx.mgr->send_chunk(id, kChunk, limit));
+  EXPECT_EQ(sent, 0u);
+  tx.start(id);
+  EXPECT_EQ(sent, limit);
+  EXPECT_TRUE(tx.mgr->send_chunk(id, kChunk, limit + 1));
+  EXPECT_EQ(sent, limit + 1);
+}
+
+TEST(StreamBackpressure, TaggedStreamOnReliableFallbackStillNeedsCredits)
+{
+  BareManager tx;
+  const auto id = impl::StreamManager::generate_stream_id(true);
+  unsigned sent = 0;
+  tx.mgr->set_send_callback([&](flat_buffer&&) { ++sent; return true; });
+  tx.mgr->register_external_writer(id, 1);
+  tx.start(id);
+  tx.mgr->write_chunk_or_queue(id, kChunk, 0, nullptr);
+  tx.mgr->write_chunk_or_queue(id, kChunk, 1, nullptr);
+  EXPECT_EQ(sent, 1u);
+  tx.mgr->on_window_update(id, 1);
+  EXPECT_EQ(sent, 2u);
+}
+
+TEST(StreamBackpressure, SlowDatagramReaderKeepsLatestArrivals)
+{
+  BareManager tx, rx;
+  const auto id = impl::StreamManager::generate_stream_id(true);
+  StreamReader<uint8_t> reader(rx.ctx, id, 3);
+  // Lose sequence zero and deliver the rest before the proxy receives
+  // its init reply and explicitly sets the unreliable flag.
+  tx.mgr->set_send_datagram_callback([&](flat_buffer&& fb) {
+    rx.mgr->on_chunk_received(std::move(fb));
+    return true;
+  });
+  tx.start(id);
+  for (uint8_t i = 1; i < 10; ++i)
+    ASSERT_TRUE(tx.mgr->send_chunk(id, {&i, 1}, i));
+  rx.mgr->set_reader_unreliable(id, true);
+  rx.mgr->on_stream_complete(id, 9);
+  for (uint8_t i = 7; i < 10; ++i)
+    EXPECT_EQ(reader.read_next(), i);
+  EXPECT_FALSE(reader.read_next());
+}
 
 // ── 1. The ring itself ───────────────────────────────────────────────────────
 

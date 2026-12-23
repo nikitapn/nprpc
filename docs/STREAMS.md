@@ -60,9 +60,9 @@ for (auto& reply : reader)
 Inside a coroutine, `while (auto item = co_await reader)` waits without
 blocking a thread.
 
-A servant implements each stream method as a coroutine. A server stream
-`co_yield`s its items, and the runtime only resumes it once the reader has
-credit, so a slow client slows the producer down:
+A servant implements each stream method as a coroutine. A reliable server
+stream yields items with `co_yield` and waits for reader credit before
+producing more. This lets a slow client slow the producer down.
 
 ```cpp
 nprpc::StreamWriter<Item> Watch(uint32_t limit) override {
@@ -169,14 +169,24 @@ failure ends the stream and the reader throws.
 
 ## Flow control
 
-Streams are paced per chunk. When a caller opens a stream it reads from, its
-reader advertises a window of 32 chunks; in the upload direction the window is
-8. The writer sends until the window is used up, then waits. The reader
-grants more credit in batches of half the window as it consumes. This is
-automatic on every transport: a producer can never flood a consumer that has
-stopped reading.
+Reliable delivery uses reader credits, including the reliable fallback for
+`[unreliable]` streams. A caller advertises a receive window of 32 chunks.
+The upload window is 8 chunks. A credit-controlled writer waits when its
+window runs out. As the reader consumes chunks, it returns credits in
+batches of half the window.
 
-A `write()` that cannot proceed behaves differently per language:
+Native QUIC datagram writers ignore reader credits. A lost datagram can
+never earn one back, so waiting for credits would eventually stall the
+stream. Pace the producer at the desired update rate. QUIC still applies
+congestion control, and the local send queue can refuse a write.
+
+C++ and Swift readers keep one window of arrivals for an unreliable stream.
+If the queue fills, the next arrival replaces the oldest unread chunk.
+Datagrams can arrive out of order. Use a tick or sequence number to reject
+stale updates. Readers still return credits for compatibility with older
+writers. Upgrade the sender to fix the stall.
+
+On reliable streams, the behavior of a blocked write depends on the language.
 
 - **C++ `write()`** returns `false` when the transport refused the chunk, for
   example a shared-memory ring the consumer has stopped draining. The stream

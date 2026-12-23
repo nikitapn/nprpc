@@ -112,7 +112,7 @@ bool StreamManager::dispatch_buffer(uint64_t stream_id, flat_buffer&& fb)
   NPRPC_STREAM_MANAGER_LOG_TRACE("Dispatching buffer to stream: stream_id={} buffer_size={}", stream_id, fb.data().size());
   auto* header = reinterpret_cast<flat::Header*>(fb.data().data());
   if (header->msg_id == MessageId::StreamDataChunk) {
-    if (is_unreliable_stream_id(stream_id) && send_datagram_callback_) {
+    if (uses_datagrams(stream_id)) {
       if (!send_datagram_callback_(std::move(fb))) {
         NPRPC_LOG_WARN("StreamManager::send_chunk: datagram send failed (may be too large)");
         return false;
@@ -275,7 +275,9 @@ void StreamManager::start_stream(uint64_t stream_id)
     auto strand = boost::asio::make_strand(stream_executor_);
     boost::asio::co_spawn(strand,
       [this, keep_alive = weak_from_this().lock(), stream_id, writer = std::move(writer), interval, strand]() mutable -> boost::asio::awaitable<void> {
-        // Per-chunk credit-based flow control.
+        // Datagram producers are paced by their interval and the transport.
+        // A lost packet must never park a writer waiting for a refill.
+        const bool needs_credit = !uses_datagrams(stream_id);
         // The coroutine parks itself on a steady_timer when credits run out.
         // on_window_update() cancels the timer to wake it back up.
         auto credit_timer = std::make_shared<boost::asio::steady_timer>(strand,
@@ -316,9 +318,9 @@ void StreamManager::start_stream(uint64_t stream_id)
             auto it = writers_.find(stream_id);
             if (it == writers_.end()) { cancelled = true; break; }
 
-            if (it->second.credits > 0) {
+            if (needs_credit && it->second.credits > 0) {
               --it->second.credits;
-            } else {
+            } else if (needs_credit) {
               // Arm the timer and register the pointer while holding the lock.
               // This eliminates the race where on_window_update() arrives and
               // cancels the timer before we co_await it.
@@ -405,6 +407,9 @@ void StreamManager::register_reader(uint64_t stream_id,
   NPRPC_STREAM_MANAGER_LOG_TRACE("Registering borrowed reader: stream_id={}", stream_id);
   std::lock_guard<std::mutex> lock(mutex_);
   auto& state = readers_[stream_id];
+  // Datagrams can arrive before the StreamInit reply. Waiting for the
+  // proxy to set this flag afterwards could strand them behind a lost one.
+  if (is_unreliable_stream_id(stream_id)) state.unreliable = true;
   state.reader = reader;
   state.owned_reader.reset();
   state.gauge = StreamGauge(active_stream_counter_);
@@ -416,6 +421,7 @@ void StreamManager::register_reader(uint64_t stream_id,
   NPRPC_STREAM_MANAGER_LOG_TRACE("Registering owned reader: stream_id={}", stream_id);
   std::lock_guard<std::mutex> lock(mutex_);
   auto& state = readers_[stream_id];
+  if (is_unreliable_stream_id(stream_id)) state.unreliable = true;
   state.reader = reader.get();
   state.owned_reader = std::move(reader);
   state.gauge = StreamGauge(active_stream_counter_);
@@ -687,7 +693,12 @@ bool StreamManager::send_chunk(uint64_t stream_id,
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!is_stream_started(stream_id)) {
-      pending_messages_[stream_id].push_back(std::move(fb));
+      auto& pending = pending_messages_[stream_id];
+      // External writers can run before the init reply. Bound this gap
+      // until the QUIC send queue takes over, even without reader credits.
+      if (uses_datagrams(stream_id) && pending.size() >= kMaxParkedWrites)
+        return false;
+      pending.push_back(std::move(fb));
       return true; // not yet known to have failed - queued for start_stream()
     }
   }
@@ -838,6 +849,10 @@ void StreamManager::on_window_update(uint64_t stream_id, uint32_t credits)
 {
   NPRPC_STREAM_MANAGER_LOG_TRACE("on_window_update stream_id={} credits={}", stream_id, credits);
 
+  // Readers also send grants for compatibility with older producers.
+  // No credit is spent on datagrams, so never accumulate those grants.
+  if (uses_datagrams(stream_id)) return;
+
   std::shared_ptr<boost::asio::steady_timer> timer;
   std::vector<std::pair<flat_buffer, std::function<void(bool)>>> to_dispatch;
 
@@ -924,8 +939,8 @@ void StreamManager::write_chunk_or_queue(uint64_t stream_id,
   {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = writers_.find(stream_id);
-    if (it == writers_.end()) {
-      // Stream not registered — just send and callback without credits.
+    if (it == writers_.end() || uses_datagrams(stream_id)) {
+      // Unregistered writes and datagrams never wait for reader credits.
       send_now = true;
     } else if (it->second.pending_writes.empty() && it->second.credits > 0) {
       --it->second.credits;

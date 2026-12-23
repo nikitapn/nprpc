@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <condition_variable>
 #include <coroutine>
@@ -39,8 +40,9 @@ namespace nprpc {
 /// }
 /// ```
 ///
-/// Flow control is automatic: the reader grants the producer more credits
-/// as it consumes. Destroying the reader cancels an unfinished stream.
+/// A reliable producer receives more credits as the reader consumes.
+/// For datagrams the reader keeps the latest window of arrivals.
+/// Destroying the reader cancels an unfinished stream.
 template <typename T>
 class StreamReader : public StreamReaderBase
 {
@@ -59,7 +61,7 @@ public:
                    static_cast<uint32_t>(impl::StreamManager::kInitialWindowSize))
       : session_(session)
       , stream_id_(stream_id)
-      , grant_threshold_(producer_window / 2 > 0 ? producer_window / 2 : 1)
+      , producer_window_(producer_window ? producer_window : 1)
   {
     // Register with session's stream manager
     if (session_.stream_manager) {
@@ -75,9 +77,9 @@ public:
       , completed_(other.completed_)
       , cancelled_(other.cancelled_)
       , error_(std::move(other.error_))
-      , resume_handle_(other.resume_handle_)
-      , grant_threshold_(other.grant_threshold_)
+      , producer_window_(other.producer_window_)
       , consumed_since_grant_(other.consumed_since_grant_)
+      , resume_handle_(other.resume_handle_)
   {
     // Update the registration to point to new 'this'
     if (session_.stream_manager && !cancelled_) {
@@ -179,12 +181,9 @@ public:
     auto fb = std::move(chunks_.front());
     chunks_.pop();
 
-    // Watermark-batched flow control: grant credits back to the producer
-    // once per grant_threshold_ consumed chunks instead of per chunk.
-    // Liveness: if the producer ever stalls at zero credits, everything it
-    // sent is buffered here, so consumed_since_grant_ must reach the
-    // threshold and fire a refill.
-    if (++consumed_since_grant_ >= grant_threshold_) {
+    // Keep sending grants for reliable fallbacks and older producers.
+    // Datagram writers ignore them, as lost chunks cannot earn a grant.
+    if (++consumed_since_grant_ >= std::max(1u, producer_window_ / 2)) {
       send_window_update(consumed_since_grant_);
       consumed_since_grant_ = 0;
     }
@@ -227,6 +226,11 @@ public:
     std::coroutine_handle<> resume_handle;
     {
       std::lock_guard lock(mutex_);
+      // Datagram senders cannot backpressure a slow reader. Keep the
+      // newest arrivals within the same window used for reliable delivery.
+      if (impl::StreamManager::is_unreliable_stream_id(stream_id_) &&
+          chunks_.size() >= producer_window_)
+        chunks_.pop();
       chunks_.push(std::move(fb));
       resume_handle = std::exchange(resume_handle_, {});
     }
@@ -326,10 +330,7 @@ private:
   std::exception_ptr error_;
 
   // Backpressure: watermark-batched credit grants (guarded by mutex_).
-  // grant_threshold_ = producer_window / 2 — must not exceed the producer's
-  // window or the stream deadlocks with the producer out of credits and the
-  // consumer under threshold.
-  uint32_t grant_threshold_;
+  uint32_t producer_window_;
   uint32_t consumed_since_grant_ = 0;
 
   // Coroutine support

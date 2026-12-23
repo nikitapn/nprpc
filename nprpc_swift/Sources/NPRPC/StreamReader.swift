@@ -74,8 +74,8 @@ internal let nprpcStreamReaderOnDestroy: @convention(c) (UnsafeMutableRawPointer
 /// }
 /// ```
 ///
-/// Flow control is automatic: the reader grants the producer more credits as
-/// items are consumed.
+/// A reliable producer receives more credits as the reader consumes.
+/// For datagrams the reader keeps the latest window of arrivals.
 public class NPRPCStreamReader<T: Sendable>: @unchecked Sendable, AsyncSequence {
     /// The item type.
     public typealias Element = T
@@ -107,13 +107,22 @@ public class NPRPCStreamReader<T: Sendable>: @unchecked Sendable, AsyncSequence 
     private let firstAccessLock = NSLock()
 
     /// Created by generated code; `deserializer` decodes one chunk's payload.
-    public init(streamId: UInt64, buffer: FlatBuffer, deserializer: @escaping (UnsafeRawPointer, Int) throws -> T) {
+    public convenience init(streamId: UInt64, buffer: FlatBuffer, deserializer: @escaping (UnsafeRawPointer, Int) throws -> T) {
+        self.init(streamId: streamId, buffer: buffer, unreliableWindow: nil, deserializer: deserializer)
+    }
+
+    internal init(streamId: UInt64, buffer: FlatBuffer, unreliableWindow: UInt32?,
+                  deserializer: @escaping (UnsafeRawPointer, Int) throws -> T) {
         self.streamId = streamId
         self.buffer = buffer
         self.deserializer = deserializer
 
         var cont: AsyncThrowingStream<T, Error>.Continuation?
-        self.stream = AsyncThrowingStream { continuation in
+        // Datagram producers keep sending when the reader falls behind.
+        // Keep at most one window of the most recent arrivals.
+        let policy: AsyncThrowingStream<T, Error>.Continuation.BufferingPolicy =
+            unreliableWindow.map { .bufferingNewest(Swift.max(1, Int($0))) } ?? .unbounded
+        self.stream = AsyncThrowingStream(bufferingPolicy: policy) { continuation in
             cont = continuation
         }
         self.continuation = cont!
@@ -363,7 +372,9 @@ public func createObjectStreamReader<T: Sendable>(
     unreliable: Bool = false,
     deserializer: @escaping (UnsafeRawPointer, Int) throws -> T
 ) -> NPRPCStreamReader<T> {
-    let reader = NPRPCStreamReader(streamId: streamId, buffer: buffer, deserializer: deserializer)
+    let reader = NPRPCStreamReader(streamId: streamId, buffer: buffer,
+                                    unreliableWindow: unreliable ? defaultReaderWindow : nil,
+                                    deserializer: deserializer)
     let context = reader.makeBridgeContext()
     nprpc_stream_register_reader(
         objectHandle,
@@ -399,7 +410,9 @@ public func createStreamManagerReader<T: Sendable>(
     producerWindow: UInt32 = kInitialWindowSize,
     deserializer: @escaping (UnsafeRawPointer, Int) throws -> T
 ) -> NPRPCStreamReader<T> {
-    let reader = NPRPCStreamReader(streamId: streamId, buffer: buffer, deserializer: deserializer)
+    let reader = NPRPCStreamReader(streamId: streamId, buffer: buffer,
+                                    unreliableWindow: unreliable ? producerWindow : nil,
+                                    deserializer: deserializer)
     reader.retainStreamManager(streamManager)
     // The reader's share of the manager's lifetime keeps this pointer valid.
     reader.sendCancelFn = { nprpc_stream_manager_send_cancel(streamManager, streamId) }
@@ -417,11 +430,8 @@ public func createStreamManagerReader<T: Sendable>(
     if unreliable {
         nprpc_stream_manager_set_reader_unreliable(streamManager, streamId, true)
     }
-    // Watermark-batched flow control: grant credits back once per
-    // grantThreshold consumed chunks instead of per chunk.  The threshold
-    // must not exceed the producer's window (producerWindow) or the stream
-    // deadlocks.  Liveness: if the producer stalls at zero credits, all its
-    // chunks are buffered locally, so the counter must reach the threshold.
+    // Keep returning credits for reliable fallbacks and older producers.
+    // Native datagram writers ignore grants because lost chunks earn none.
     // windowUpdateFn is invoked from the single consuming iterator, so the
     // captured counter is not accessed concurrently.
     let grantThreshold = max(1, producerWindow / 2)

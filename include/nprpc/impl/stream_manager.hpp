@@ -200,6 +200,14 @@ private:
   SendCallback send_callback_;
   SendNativeStreamCallback send_native_stream_callback_;
   SendDatagramCallback send_datagram_callback_;
+
+  // A tag alone can also mean reliable fallback. Only the datagram path
+  // can lose a chunk and therefore never get its reader credit back.
+  bool uses_datagrams(uint64_t stream_id) const noexcept
+  {
+    return is_unreliable_stream_id(stream_id) && send_datagram_callback_;
+  }
+
   // One entry per outstanding external_retain(). Guarded by mutex_.
   std::vector<std::shared_ptr<StreamManager>> extra_owners_;
 

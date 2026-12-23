@@ -35,6 +35,19 @@ final class StreamDecodingTests: XCTestCase {
         }
     }
 
+    func testSlowDatagramReaderKeepsNewestWindow() async throws {
+        let reader = NPRPCStreamReader<UInt8>(streamId: 1, buffer: FlatBuffer(), unreliableWindow: 3) { data, _ in
+            data.load(as: UInt8.self)
+        }
+        for value in UInt8(0)..<10 {
+            withUnsafePointer(to: value) { reader.onChunkReceived(data: $0, size: 1) }
+        }
+        reader.onComplete()
+        var received: [UInt8] = []
+        for try await value in reader { received.append(value) }
+        XCTAssertEqual(received, [7, 8, 9])
+    }
+
     func testMalformedChunkFinishesWithErrorAndCancelsOnlyOnce() async throws {
         var calls = 0
         var cancels = 0
