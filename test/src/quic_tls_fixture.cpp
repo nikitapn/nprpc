@@ -17,15 +17,16 @@
 #include <vector>
 
 namespace {
-// Answers Echo with the caller's client certificate fingerprint, so the test
+// Answers empty Echo calls with the caller's client certificate fingerprint, so the test
 // can compare what the server saw with the certificate it gave the client.
 // A coroutine servant on purpose: its call runs from the deferred call's copy
 // of the session context, not the session's own.
 class IdentityServant final : public nprpc::test::ITestCoroutine_Servant {
 public:
   nprpc::Task<uint32_t> Add(std::stop_token, uint32_t a, uint32_t b) override { co_return a + b; }
-  nprpc::Task<std::string> Echo(std::stop_token, ::nprpc::flat::Span<char>) override
+  nprpc::Task<std::string> Echo(std::stop_token, ::nprpc::flat::Span<char> payload) override
   {
+    if (payload.size()) co_return static_cast<std::string>(payload);
     // Read in the synchronous prologue: the context is valid only there.
     auto& ctx = nprpc::get_context();
     co_return ctx.quic_client_authenticated ? ctx.quic_client_fingerprint : std::string("-");
@@ -106,15 +107,25 @@ int main(int argc, char** argv) {
       if (no_ipv6) return 77;
       raw->get_data().urls = "quic://quic-test.invalid:28444;";
     }
-    if (mode == "client-rebinding") raw->get_data().urls = std::string("quic://localhost:") + std::getenv("QUIC_TLS_RELAY_PORT") + ";";
+    if (mode == "client-rebinding" || mode == "client-mtu")
+      raw->get_data().urls = std::string("quic://localhost:") + std::getenv("QUIC_TLS_RELAY_PORT") + ";";
     if (mode == "client-named-direct") raw->get_data().urls = "quic://quic-test.invalid:28444;";
     if (mode == "client-unresolvable") raw->get_data().urls = "quic://no-such-host.invalid:28444;";
     if (std::string(argv[1]) == "client-ip") {
       raw->get_data().urls = "quic://127.0.0.1:28444;";
     }
-    if (mode == "client-fingerprint") {
+    if (mode == "client-fingerprint" || mode == "client-mtu") {
       auto identity = nprpc::ObjectPtr(nprpc::narrow<nprpc::test::TestCoroutine>(raw));
-      if (!identity) return 4;
+      if (!identity || !identity->select_endpoint()) return 4;
+      if (mode == "client-mtu") {
+        // Let the handshake and probes run before checking multi-packet RPCs.
+        identity->set_timeout(3000);
+        if (identity->Echo("") != "-") return 5;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::string payload(128 * 1024 + 1, 'x');
+        for (size_t i = 0; i < payload.size(); ++i) payload[i] = char(i % 251);
+        return identity->Echo(payload) == payload ? 0 : 6;
+      }
       std::cout << identity->Echo("") << std::endl;
       return 0;
     }

@@ -138,13 +138,38 @@ static constexpr ngtcp2_duration kServerHandshakeTimeout = 10 * NGTCP2_SECONDS;
 // Only has to cover the round trip between the Retry and the client's reply.
 static constexpr ngtcp2_duration kRetryTokenLifetime = 10 * NGTCP2_SECONDS;
 
-// Maximum single UDP payload (conservative to avoid fragmentation)
-static constexpr size_t kMaxUdpPayload = 1350;
+// Only trust a probe ACK if the kernel could not fragment the packet.
+// The listener accepts IPv4-mapped peers as well as native IPv6 peers.
+static bool enable_pmtud(int fd, bool ipv6)
+{
+#if defined(__linux__) && defined(IP_PMTUDISC_PROBE) && defined(IPV6_PMTUDISC_PROBE)
+  const int v4 = IP_PMTUDISC_PROBE;
+  const int v6 = IPV6_PMTUDISC_PROBE;
+  return ::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &v4, sizeof(v4)) == 0 &&
+         (!ipv6 || ::setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &v6, sizeof(v6)) == 0);
+#else
+  return false;
+#endif
+}
 
-// Maximum packets to batch per do_write() call
-static constexpr size_t kMaxBurst = 64;
+static constexpr size_t kDefaultUdpPayload = 1350;
+static constexpr size_t kMaxUdpPayload = 8192;
+
+static void configure_pmtud(ngtcp2_settings& settings, bool unfragmented)
+{
+  settings.max_tx_udp_payload_size = kDefaultUdpPayload;
+  if (!unfragmented) return;
+
+  // ngtcp2 starts at 1200 and skips sizes above a failed probe. Try the
+  // smaller tunnel and Ethernet fallbacks only if their larger probe fails.
+  static constexpr uint16_t probes[] = {1342, 1232, 1452, 1406, 4096, kMaxUdpPayload};
+  settings.max_tx_udp_payload_size = kMaxUdpPayload;
+  settings.pmtud_probes = probes;
+  settings.pmtud_probeslen = std::size(probes);
+}
+
 // Room for the short header, the AEAD tag and the DATAGRAM frame in one packet.
-static constexpr size_t kMaxDatagramSize = kMaxUdpPayload - 64;
+static constexpr size_t kMaxDatagramSize = kDefaultUdpPayload - 64;
 static constexpr size_t kDatagramFrameOverhead = 9;
 static constexpr uint64_t kMaxDatagramFrameSize = 65535;
 static constexpr size_t kMaxQueuedDatagrams = 1024;
@@ -265,7 +290,7 @@ static boost::asio::ip::udp::endpoint path_remote(const ngtcp2_path& path)
 static void send_gso(int fd,
                      const boost::asio::ip::udp::endpoint& remote,
                      const uint8_t* data, size_t len, size_t gso_size,
-                     const PacketSource& source = {})
+                     const PacketSource& source = {}, ngtcp2_conn* conn = nullptr)
 {
   iovec iov{ const_cast<uint8_t*>(data), len };
 
@@ -327,8 +352,15 @@ static void send_gso(int fd,
 
   ssize_t nw;
   do { nw = ::sendmsg(fd, &msg, 0); } while (nw < 0 && errno == EINTR);
-  if (nw < 0)
-    NPRPC_QUIC_ERROR("send_gso failed errno={}", errno);
+  if (nw < 0) {
+    const int error = errno;
+    // A probe larger than the outgoing interface MTU fails locally. Let
+    // ngtcp2 expire it just like a probe dropped farther along the path.
+    if (error == EMSGSIZE && conn && len == gso_size &&
+        len > ngtcp2_conn_get_path_max_tx_udp_payload_size2(conn))
+      return;
+    NPRPC_QUIC_ERROR("send_gso failed errno={}", error);
+  }
 }
 
 // A short packet ends ngtcp2's GSO batch. Keep full segments for bulk
@@ -434,10 +466,13 @@ public:
     auto& frame = frames_.front();
     ngtcp2_vec vec{const_cast<uint8_t*>(frame.data_ptr()), frame.size()};
     int accepted = 0;
+    // Padding to a jumbo segment would waste most of the congestion window
+    // on a burst of small game updates.
+    const bool pad = frames_.size() > 1 &&
+                     ngtcp2_conn_get_path_max_tx_udp_payload_size2(conn) <= 1452;
     const auto nwrite = ngtcp2_conn_writev_datagram(
         conn, path, pi, dest, destlen, &accepted,
-        frames_.size() > 1 ? NGTCP2_WRITE_DATAGRAM_FLAG_PADDING
-                           : NGTCP2_WRITE_DATAGRAM_FLAG_NONE,
+        pad ? NGTCP2_WRITE_DATAGRAM_FLAG_PADDING : NGTCP2_WRITE_DATAGRAM_FLAG_NONE,
         0, &vec, 1, ts);
     if (accepted) {
       g_quic_stats.datagrams_sent.fetch_add(1, std::memory_order_relaxed);
@@ -619,9 +654,7 @@ private:
   bool handshake_finished_ = false;
   std::unique_ptr<ActiveConnection> active_connection_;
 
-  // Contiguous send buffer: kMaxBurst slots of kMaxUdpPayload each.
-  // ngtcp2 writes one QUIC packet per slot; we flush the whole batch with
-  // a single sendmmsg() call to amortize syscall overhead.
+  // Contiguous buffer for one UDP_SEGMENT batch.
   std::array<uint8_t, kGsoMaxBytes> txbuf_;
   std::vector<uint8_t>            conn_close_buf_;
   ngtcp2_ccerr                    last_error_{};
@@ -747,6 +780,7 @@ public:
 
   bool start();
   void stop();
+  bool pmtud_enabled() const { return pmtud_enabled_; }
   bool reload_certificates() { return setup_ssl_ctx(); }
 
   void associate_cid(const ngtcp2_cid* cid,
@@ -778,6 +812,7 @@ private:
   std::string              cert_file_;
   std::string              key_file_;
   uint16_t                 port_;
+  bool                     pmtud_enabled_ = false;
 
   boost::asio::ip::udp::socket   socket_;
   boost::asio::ip::udp::endpoint local_ep_;
@@ -883,7 +918,7 @@ bool QuicNgtcp2ServerConn::init()
   settings.initial_ts           = timestamp_ns();
   settings.log_printf           = nullptr;
   settings.cc_algo              = NGTCP2_CC_ALGO_CUBIC;
-  settings.max_tx_udp_payload_size = kMaxUdpPayload;
+  configure_pmtud(settings, listener_->pmtud_enabled());
   settings.initial_rtt          = 100 * NGTCP2_MICROSECONDS;
   settings.ack_thresh           = 1;
   settings.handshake_timeout    = kServerHandshakeTimeout;
@@ -1211,7 +1246,7 @@ void QuicNgtcp2ServerConn::do_write()
   if (nwrite == 0) return;
 
   send_gso(socket_.native_handle(), path_remote(ps.path),
-           txbuf_.data(), static_cast<size_t>(nwrite), gso_size, reply_source_);
+           txbuf_.data(), static_cast<size_t>(nwrite), gso_size, reply_source_, conn_);
 }
 
 void QuicNgtcp2ServerConn::schedule_timer()
@@ -1661,6 +1696,7 @@ bool QuicNgtcp2Listener::start()
       boost::asio::socket_base::receive_buffer_size(2 * 1024 * 1024), ec);
   socket_.set_option(
       boost::asio::socket_base::send_buffer_size(2 * 1024 * 1024), ec);
+  pmtud_enabled_ = enable_pmtud(socket_.native_handle(), true);
   QuicUdpReceiver::enable_gro(socket_.native_handle());
   socket_.non_blocking(true, ec);
   socket_.bind(
@@ -2041,7 +2077,7 @@ private:
   std::atomic<bool> closed_{false};
   bool              connect_attempted_ = false;
 
-  // Contiguous send buffer: kMaxBurst slots of kMaxUdpPayload each.
+  // Contiguous buffer for one UDP_SEGMENT batch.
   std::array<uint8_t, kGsoMaxBytes>               txbuf_;
   QuicUdpReceiver receiver_;
   ngtcp2_ccerr                   last_error_{};
@@ -2224,7 +2260,7 @@ void QuicNgtcp2ClientConn::do_connect(boost::asio::ip::udp::endpoint   remote_ep
   ngtcp2_settings_default(&settings);
   settings.initial_ts           = timestamp_ns();
   settings.cc_algo             = NGTCP2_CC_ALGO_CUBIC;
-  settings.max_tx_udp_payload_size = kMaxUdpPayload;
+  configure_pmtud(settings, enable_pmtud(socket_.native_handle(), remote_ep.address().is_v6()));
   settings.initial_rtt        = 100 * NGTCP2_MICROSECONDS;
   settings.ack_thresh         = 1;
 
@@ -2407,7 +2443,7 @@ void QuicNgtcp2ClientConn::do_write()
   if (nwrite == 0) return;
 
   send_gso(socket_.native_handle(), path_remote(ps.path),
-           txbuf_.data(), static_cast<size_t>(nwrite), gso_size);
+           txbuf_.data(), static_cast<size_t>(nwrite), gso_size, {}, conn_);
 }
 
 void QuicNgtcp2ClientConn::schedule_timer()

@@ -87,8 +87,9 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
     private_hosts_work = subprocess.run(
         [*private_hosts, str(hosts_files['named']), 'true'], capture_output=True).returncode == 0
 
-    def start_rebinding_relay(rebind_after):
-        """Forwards to the server, moving to a new source port as a NAT rebinding would."""
+    def start_relay(rebind_after=None, payload_limit=65535):
+        """Simulate NAT rebinding or a path that silently drops large UDP packets."""
+        sizes = [[], []]
         downstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         downstream.bind(('127.0.0.1', 0))
         stop = threading.Event()
@@ -96,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
         def run():
             upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             client = None
-            rebind_at = time.monotonic() + rebind_after
+            rebind_at = time.monotonic() + rebind_after if rebind_after else None
             while not stop.is_set():
                 if rebind_at and time.monotonic() >= rebind_at:
                     upstream.close()
@@ -104,6 +105,9 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
                     rebind_at = None
                 for ready in select.select([downstream, upstream], [], [], 0.05)[0]:
                     data, sender = ready.recvfrom(65535)
+                    sizes[0 if ready is downstream else 1].append(len(data))
+                    if len(data) > payload_limit:
+                        continue
                     if ready is downstream:
                         client = sender
                         upstream.sendto(data, ('127.0.0.1', 28444))
@@ -114,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
-        return downstream.getsockname()[1], stop
+        return downstream.getsockname()[1], stop, sizes
 
     def group(server_cert, trusted_clients, cases):
         server = subprocess.Popen([fixture, 'server', path(server_cert), path(server_cert, '.key'),
@@ -136,8 +140,12 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
                     print('SKIP:', label, '(needs unprivileged user namespaces)', flush=True)
                     continue
                 prefix = [*private_hosts, str(hosts)] if hosts else []
-                relay_port, stop_relay = start_rebinding_relay(1.0) if live == 'rebinding' else (0, None)
-                result = subprocess.run([*prefix, fixture, {'result': 'client-result', 'alt': 'client-alt', 'ip': 'client-ip', 'cap': 'client-cap', 'stats': 'client-stats', 'abandon': 'client-abandon', 'no-pool': 'client-no-pool', 'on-ioc': 'client-on-ioc', 'black-hole': 'client-black-hole', 'frozen': 'client-frozen-server', 'named': 'client-named', 'named-hole': 'client-named-black-hole', 'unresolvable': 'client-unresolvable', 'secondary-v4': 'client-named-direct', 'secondary-v6': 'client-named-direct', 'rebinding': 'client-rebinding', 'dead-reader': 'client-reader-on-dead-connection', 'keepalive': 'client-keepalive', 'fingerprint': 'client-fingerprint'}.get(live, 'client-live' if live else 'client'), identity if live == 'fingerprint' else reference,
+                relay_port, stop_relay = 0, None
+                if live == 'rebinding':
+                    relay_port, stop_relay, _ = start_relay(rebind_after=1.0)
+                elif live == 'mtu':
+                    relay_port, stop_relay, sizes = start_relay(payload_limit=1350)
+                result = subprocess.run([*prefix, fixture, {'result': 'client-result', 'alt': 'client-alt', 'ip': 'client-ip', 'cap': 'client-cap', 'stats': 'client-stats', 'abandon': 'client-abandon', 'no-pool': 'client-no-pool', 'on-ioc': 'client-on-ioc', 'black-hole': 'client-black-hole', 'frozen': 'client-frozen-server', 'named': 'client-named', 'named-hole': 'client-named-black-hole', 'unresolvable': 'client-unresolvable', 'secondary-v4': 'client-named-direct', 'secondary-v6': 'client-named-direct', 'rebinding': 'client-rebinding', 'mtu': 'client-mtu', 'dead-reader': 'client-reader-on-dead-connection', 'keepalive': 'client-keepalive', 'fingerprint': 'client-fingerprint'}.get(live, 'client-live' if live else 'client'), identity if live in ('fingerprint', 'mtu') else reference,
                                          path(trusted_server), path(client_cert), path(client_cert, '.key')],
                                         capture_output=True, text=True, timeout=10,
                                         env={**os.environ, 'QUIC_TLS_SERVER_PID': str(server.pid),
@@ -156,6 +164,12 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
                     continue
                 if result.returncode not in (0, 1) or (result.returncode == 0) != accepted:
                     raise AssertionError(f'{label}: return={result.returncode}\n{result.stdout}\n{result.stderr}')
+                if live == 'mtu' and sys.platform.startswith('linux'):
+                    for direction in sizes:
+                        # Both peers should try a larger probe, then keep using
+                        # the last size that got through for the actual echo.
+                        if not any(n > 1350 for n in direction) or direction.count(1342) < 20:
+                            raise AssertionError(f'{label}: unexpected UDP sizes {sorted(set(direction))}')
                 if live == 'fingerprint':
                     expected = '-'
                     if client_cert:
@@ -184,6 +198,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
         ('a call can block the only io_context thread', 'ca', None, True, 'on-ioc'),
         ('connecting to nothing times out', 'ca', None, True, 'black-hole'),
         ('a frozen server times out', 'ca', None, True, 'frozen'),
+        ('bulk RPC survives lost path MTU probes', 'ca', None, True, 'mtu'),
         ('a stream survives a NAT rebinding', 'ca', None, True, 'rebinding'),
         ('a stream reader fails when its connection dies, and the session reconnects', 'ca', None, True, 'dead-reader'),
         ('a quiet connection stays up', 'ca', None, True, 'keepalive'),

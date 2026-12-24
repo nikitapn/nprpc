@@ -11,6 +11,7 @@
 #include <thread>
 #include <unistd.h>
 
+#include "stream_bench.hpp"
 #include <nprpc_benchmark.hpp>
 #include <nprpc_nameserver.hpp>
 
@@ -267,6 +268,40 @@ class BenchmarkServerImpl : public ::nprpc::benchmark::IBenchmark_Servant
   }
 };
 
+#ifdef NPRPC_QUIC_ENABLED
+class StreamBenchmarkImpl : public nprpc::benchmark::IStreamBenchmark_Servant
+{
+  using Writer = nprpc::StreamWriter<stream_bench::Bytes>;
+
+  Writer Download(uint32_t chunk_kib) override
+  {
+    if (chunk_kib < 8 || chunk_kib > 1024 || (chunk_kib & (chunk_kib - 1)))
+      co_return;
+    const auto size = chunk_kib * 1024;
+    for (uint32_t i = 0; i < stream_bench::download_bytes / size; ++i)
+      co_yield stream_bench::Bytes(size, static_cast<uint8_t>(i));
+  }
+
+  static Writer updates()
+  {
+    for (uint32_t i = 0; i < stream_bench::update_count; ++i) {
+      stream_bench::Bytes data(stream_bench::update_bytes);
+      const auto sent = stream_bench::now_ns();
+      std::memcpy(data.data(), &sent, sizeof(sent));
+      co_yield std::move(data);
+    }
+  }
+
+  Writer Updates() override
+  {
+    // Sleeping inside the generator would park the worker feeding Download.
+    auto writer = updates();
+    writer.set_interval(stream_bench::update_interval);
+    return writer;
+  }
+};
+#endif
+
 int main(int argc, char** argv)
 {
   Environment env;
@@ -283,6 +318,12 @@ int main(int argc, char** argv)
   BenchmarkServerImpl benchmark_server;
   oid = poa->activate_object(&benchmark_server, flags);
   nameserver->Bind(oid, "nprpc_benchmark");
+
+#ifdef NPRPC_QUIC_ENABLED
+  StreamBenchmarkImpl stream_server;
+  oid = poa->activate_object(&stream_server, nprpc::ObjectActivationFlags::quic);
+  nameserver->Bind(oid, "nprpc_stream_benchmark");
+#endif
 
   // Capture interrupt signal to allow graceful shutdown
   signal(SIGINT, [](int signum) {

@@ -201,6 +201,10 @@ set(BENCHMARK_SOURCES
   ${nprpc_benchmark_stub_GENERATED_SOURCES}
 )
 
+if(NPRPC_ENABLE_QUIC)
+  list(APPEND BENCHMARK_SOURCES src/benchmark_stream.cpp)
+endif()
+
 # Add gRPC benchmarks if available
 if(GRPC_AVAILABLE)
   list(APPEND BENCHMARK_SOURCES 

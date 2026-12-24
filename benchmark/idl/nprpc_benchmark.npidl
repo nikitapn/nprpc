@@ -43,3 +43,9 @@ interface Benchmark {
   // and this what capnp does
   void ProcessLargeData(data: vector<u8>, result: out direct vector<u8>);
 }
+
+// Separate from the cross-language echo benchmark.
+interface StreamBenchmark {
+  stream<vector<u8>> Download(chunk_kib: u32);
+  [unreliable] stream<vector<u8>> Updates();
+}

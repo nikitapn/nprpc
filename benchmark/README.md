@@ -72,6 +72,32 @@ If Google Benchmark is not found, benchmarks will be skipped with a warning.
 
 ## Running Benchmarks
 
+### QUIC downloads and game updates
+
+With `NPRPC_ENABLE_QUIC=ON`, run the following from the repository root.
+
+```bash
+just run-benchmarks --benchmark_filter=^Quic --benchmark_repetitions=3
+```
+
+- `QuicDownload` measures a 128 MiB reliable server stream. The argument is
+  the application chunk size in KiB. Throughput counts delivered payload once.
+  The existing `LargeData` RPCs echo the payload and count one copy over the
+  full round trip.
+- `QuicUpdates/Idle` sends 100 unreliable 1,100-byte updates at 20 ms intervals.
+  `QuicUpdates/DuringDownload` sends the same updates alongside repeated
+  128 MiB downloads in 128 KiB chunks on the same QUIC connection. Its
+  throughput counts only download chunks received during the update stream.
+- `p50_us`, `p95_us` and `p99_us` measure time from server generation to
+  application receipt for delivered updates. The two processes share a host
+  monotonic clock. `lost` counts updates missing at stream completion, including
+  late arrivals and reader drops.
+
+On Linux, raw QUIC probes UDP payloads up to 8,192 bytes when the socket can
+prevent IP fragmentation. ngtcp2 increases the path limit after probe ACKs.
+Loopback can therefore show much higher throughput than a 1,500-byte MTU path.
+The application datagram limit stays independent of jumbo probe success.
+
 ### Run all benchmarks:
 ```bash
 cmake --build . --target run_benchmarks
