@@ -603,6 +603,11 @@ if(NPRPC_ENABLE_QUIC)
   target_link_libraries(test_quic_frame_reader PRIVATE nprpc::nprpc GTest::gtest_main)
   add_test(NAME QuicFrameReader COMMAND test_quic_frame_reader)
 
+  add_executable(test_quic_udp_receiver src/test_quic_udp_receiver.cpp)
+  target_include_directories(test_quic_udp_receiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/quic)
+  target_link_libraries(test_quic_udp_receiver PRIVATE nprpc::nprpc GTest::gtest_main)
+  add_test(NAME QuicUdpReceiver COMMAND test_quic_udp_receiver)
+
   add_executable(quic_tls_fixture src/quic_tls_fixture.cpp ${nprpc_test_stub_GENERATED_SOURCES})
   target_include_directories(quic_tls_fixture PRIVATE ${nprpc_test_stub_INCLUDE_DIR})
   target_link_libraries(quic_tls_fixture PRIVATE nprpc::nprpc)

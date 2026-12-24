@@ -18,6 +18,7 @@
 #include <nprpc/impl/quic_connection_limiter.hpp>
 #include "../logging.hpp"
 #include "quic_frame_reader.hpp"
+#include "quic_udp_receiver.hpp"
 
 #include <openssl/ssl.h>
 #include <ngtcp2/ngtcp2.h>
@@ -142,7 +143,6 @@ static constexpr size_t kMaxUdpPayload = 1350;
 
 // Maximum packets to batch per do_write() call
 static constexpr size_t kMaxBurst = 64;
-static constexpr int kMaxRecvBatch = 64;
 // Room for the short header, the AEAD tag and the DATAGRAM frame in one packet.
 static constexpr size_t kMaxDatagramSize = kMaxUdpPayload - 64;
 static constexpr size_t kDatagramFrameOverhead = 9;
@@ -261,14 +261,6 @@ static boost::asio::ip::udp::endpoint path_remote(const ngtcp2_path& path)
   std::memcpy(remote.data(), path.remote.addr, path.remote.addrlen);
   return remote;
 }
-
-// The address a packet arrived on.  A server's wildcard socket would otherwise
-// reply from whichever address the kernel prefers, which a client that dialled
-// a different one of the server's addresses does not accept as its peer.
-struct PacketSource {
-  std::optional<boost::asio::ip::address> address;
-  int interface_index = 0;
-};
 
 static void send_gso(int fd,
                      const boost::asio::ip::udp::endpoint& remote,
@@ -518,9 +510,9 @@ public:
   // idle timeout goes on sending calls nothing will answer for half a minute.
   void send_close_now();
 
-  // Thread-safe: post a received UDP packet to the strand
-  void enqueue_packet(flat_buffer pkt, ngtcp2_pkt_info pi,
-                      const boost::asio::ip::udp::endpoint& from);
+  // The last datagram may be shorter than the rest of the group.
+  void enqueue_packets(flat_buffer packets, size_t stride,
+                       const boost::asio::ip::udp::endpoint& from);
   void schedule_write();
   bool write_pending_ = false; // On strand_.
 
@@ -769,11 +761,9 @@ public:
 
 private:
   void do_receive();
-  // One datagram into recv_buf_ and sender_ep_; nullopt once there are none left.
-  std::optional<size_t> receive_packet(PacketSource& source);
-  void handle_packet(const boost::asio::ip::udp::endpoint& from,
-                     const PacketSource& source,
-                     const uint8_t* data, size_t len);
+  void handle_packets(const boost::asio::ip::udp::endpoint& from,
+                      const PacketSource& source,
+                      std::span<const QuicUdpReceiver::Packet> packets, size_t bytes);
   int  handle_new_connection(const boost::asio::ip::udp::endpoint& from,
                              const PacketSource& source,
                               const uint8_t* data, size_t len,
@@ -791,8 +781,7 @@ private:
 
   boost::asio::ip::udp::socket   socket_;
   boost::asio::ip::udp::endpoint local_ep_;
-  boost::asio::ip::udp::endpoint sender_ep_; // scratch for async_receive_from
-  std::array<uint8_t, 65536>     recv_buf_;
+  QuicUdpReceiver receiver_;
 
   std::atomic<std::shared_ptr<SSL_CTX>> ssl_ctx_;
 
@@ -950,14 +939,17 @@ bool QuicNgtcp2ServerConn::init()
   return true;
 }
 
-void QuicNgtcp2ServerConn::enqueue_packet(flat_buffer pkt, ngtcp2_pkt_info pi,
-                                          const boost::asio::ip::udp::endpoint& from)
+void QuicNgtcp2ServerConn::enqueue_packets(flat_buffer packets, size_t stride,
+                                           const boost::asio::ip::udp::endpoint& from)
 {
   boost::asio::post(
       strand_,
-      [self = shared_from_this(), p = std::move(pkt), pi, from]() mutable {
-        if (self->closed_) return;
-        self->do_read(p.data_ptr(), p.size(), &pi, from);
+      [self = shared_from_this(), p = std::move(packets), stride, from]() {
+        ngtcp2_pkt_info pi{};
+        for (size_t off = 0; off < p.size(); off += stride) {
+          if (self->closed_) return;
+          self->do_read(p.data_ptr() + off, std::min(stride, p.size() - off), &pi, from);
+        }
         self->schedule_write();
       });
 }
@@ -1669,6 +1661,7 @@ bool QuicNgtcp2Listener::start()
       boost::asio::socket_base::receive_buffer_size(2 * 1024 * 1024), ec);
   socket_.set_option(
       boost::asio::socket_base::send_buffer_size(2 * 1024 * 1024), ec);
+  QuicUdpReceiver::enable_gro(socket_.native_handle());
   socket_.non_blocking(true, ec);
   socket_.bind(
       boost::asio::ip::udp::endpoint(boost::asio::ip::udp::v6(), port_), ec);
@@ -1710,12 +1703,12 @@ void QuicNgtcp2Listener::do_receive()
           if (running_.load()) NPRPC_QUIC_ERROR("recv: {}", ec.message());
           return;
         }
-        for (int i = 0; i < kMaxRecvBatch; ++i) {
-          PacketSource source;
-          const auto bytes = receive_packet(source);
-          if (!bytes) break;
-          handle_packet(sender_ep_, source, recv_buf_.data(), *bytes);
-        }
+        const int n = receiver_.drain_grouped<kScidLen>(socket_.native_handle(),
+            [this](const auto& from, const PacketSource& source, auto packets, size_t bytes) {
+              handle_packets(from, source, packets, bytes);
+            });
+        if (n < 0 && running_.load())
+          NPRPC_QUIC_ERROR("UDP receive errno={}", -n);
         do_receive();
       });
 }
@@ -1751,58 +1744,13 @@ void QuicNgtcp2Listener::remove_connection(
   }
 }
 
-std::optional<size_t> QuicNgtcp2Listener::receive_packet(PacketSource& source)
-{
-  sockaddr_storage from{};
-  iovec iov{recv_buf_.data(), recv_buf_.size()};
-  alignas(cmsghdr) uint8_t control[CMSG_SPACE(sizeof(in_pktinfo)) + CMSG_SPACE(sizeof(in6_pktinfo))];
-  msghdr msg{};
-  msg.msg_name = &from;
-  msg.msg_namelen = sizeof(from);
-  msg.msg_iov = &iov;
-  msg.msg_iovlen = 1;
-  msg.msg_control = control;
-  msg.msg_controllen = sizeof(control);
-
-  ssize_t received;
-  do {
-    received = ::recvmsg(socket_.native_handle(), &msg, 0);
-  } while (received < 0 && errno == EINTR);
-  if (received < 0) {
-    if (errno != EAGAIN && errno != EWOULDBLOCK && running_.load())
-      NPRPC_QUIC_ERROR("recvmsg errno={}", errno);
-    return std::nullopt;
-  }
-
-  sender_ep_.resize(msg.msg_namelen);
-  std::memcpy(sender_ep_.data(), &from, msg.msg_namelen);
-
-  for (auto* cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
-    if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_PKTINFO) {
-      in_pktinfo info;
-      std::memcpy(&info, CMSG_DATA(cm), sizeof(info));
-      source.address = boost::asio::ip::address_v4(ntohl(info.ipi_addr.s_addr));
-    } else if (cm->cmsg_level == IPPROTO_IPV6 && cm->cmsg_type == IPV6_PKTINFO) {
-      in6_pktinfo info;
-      std::memcpy(&info, CMSG_DATA(cm), sizeof(info));
-      boost::asio::ip::address_v6::bytes_type bytes;
-      std::memcpy(bytes.data(), &info.ipi6_addr, bytes.size());
-      // A mapped address here means an IPv4 packet, which IP_PKTINFO reports too.
-      const boost::asio::ip::address_v6 address(bytes);
-      if (!address.is_v4_mapped()) {
-        source.address = address;
-        source.interface_index = static_cast<int>(info.ipi6_ifindex);
-      }
-    }
-  }
-  return static_cast<size_t>(received);
-}
-
-void QuicNgtcp2Listener::handle_packet(
+void QuicNgtcp2Listener::handle_packets(
     const boost::asio::ip::udp::endpoint& from,
     const PacketSource& source,
-    const uint8_t* data, size_t len)
+    std::span<const QuicUdpReceiver::Packet> packets, size_t bytes)
 {
+  const auto* data = packets.front().data();
+  const auto len = packets.front().size();
   ngtcp2_version_cid vc;
   int rv = ngtcp2_pkt_decode_version_cid(&vc, data, len, kScidLen);
   if (rv < 0) {
@@ -1816,12 +1764,14 @@ void QuicNgtcp2Listener::handle_packet(
 
   auto conn = find_connection(&dcid);
   if (conn) {
-    ngtcp2_pkt_info pi{};
-    flat_buffer pkt{len};
-    auto mb = pkt.prepare(len);
-    std::memcpy(mb.data(), data, len);
-    pkt.commit(len);
-    conn->enqueue_packet(std::move(pkt), pi, from);
+    // One allocation and strand post per run. The socket's buffers are
+    // borrowed, and may be reused before the connection runs.
+    flat_buffer batch{bytes};
+    for (auto packet : packets) {
+      std::memcpy(batch.prepare(packet.size()).data(), packet.data(), packet.size());
+      batch.commit(packet.size());
+    }
+    conn->enqueue_packets(std::move(batch), len, from);
     return;
   }
 
@@ -1886,12 +1836,11 @@ int QuicNgtcp2Listener::handle_new_connection(
   conns_[std::string(reinterpret_cast<const char*>(hd.dcid.data),
                       hd.dcid.datalen)] = conn;
 
-  ngtcp2_pkt_info pi{};
   flat_buffer pkt{len};
   auto mb = pkt.prepare(len);
   std::memcpy(mb.data(), data, len);
   pkt.commit(len);
-  conn->enqueue_packet(std::move(pkt), pi, from);
+  conn->enqueue_packets(std::move(pkt), len, from);
 
   NPRPC_QUIC_TRACE("accepted connection from {}", from.address().to_string());
   return 0;
@@ -2015,7 +1964,8 @@ private:
   void do_connect(boost::asio::ip::udp::endpoint      remote_ep,
                   std::move_only_function<void(bool)> on_done);
   void do_receive();
-  bool read_udp_packet(const uint8_t* data, size_t len);
+  bool read_udp_packet(const boost::asio::ip::udp::endpoint& from,
+                       std::span<const uint8_t> packet);
   boost::asio::ip::udp::endpoint local_ep_;
   void do_write();
   void schedule_timer();
@@ -2054,7 +2004,6 @@ private:
   boost::asio::ip::udp::socket socket_;
   boost::asio::ip::udp::endpoint remote_ep_;
   // Who sent the last datagram, which is anyone at all until ngtcp2 says otherwise.
-  boost::asio::ip::udp::endpoint sender_ep_;
   boost::asio::strand<boost::asio::io_context::executor_type> strand_;
   boost::asio::steady_timer timer_;
   uint64_t last_scheduled_expiry_ = UINT64_MAX;
@@ -2094,7 +2043,7 @@ private:
 
   // Contiguous send buffer: kMaxBurst slots of kMaxUdpPayload each.
   std::array<uint8_t, kGsoMaxBytes>               txbuf_;
-  std::array<uint8_t, 65536>                      recv_buf_;
+  QuicUdpReceiver receiver_;
   ngtcp2_ccerr                   last_error_{};
 
   // Stored during async connect; resolved by on_handshake_complete
@@ -2221,6 +2170,7 @@ void QuicNgtcp2ClientConn::do_connect(boost::asio::ip::udp::endpoint   remote_ep
   socket_.bind(boost::asio::ip::udp::endpoint(proto, 0), ec);
   if (ec) { NPRPC_QUIC_ERROR("socket bind: {}", ec.message()); on_done(false); return; }
 
+  QuicUdpReceiver::enable_gro(socket_.native_handle());
   socket_.non_blocking(true, ec);
   local_ep_ = socket_.local_endpoint();
   auto local_ep = local_ep_;
@@ -2333,46 +2283,40 @@ void QuicNgtcp2ClientConn::do_connect(boost::asio::ip::udp::endpoint   remote_ep
 void QuicNgtcp2ClientConn::do_receive()
 {
   if (closed_) return;
-  socket_.async_receive_from(
-      boost::asio::buffer(recv_buf_), sender_ep_,
-      boost::asio::bind_executor(
-          strand_,
-          [self = shared_from_this()](boost::system::error_code ec, size_t n) {
-            if (self->closed_ || ec == boost::asio::error::operation_aborted) return;
-            if (ec) {
-              // Nothing would read this socket again, so nothing would ever
-              // complete what is waiting on it.
-              NPRPC_QUIC_ERROR("client recv: {}", ec.message());
-              self->handle_error();
-              return;
-            }
-            // Drain what is queued before writing: one wake-up per datagram
-            // cannot keep up with a sender, and neither can an ACK attempt
-            // per datagram.
-            bool ok = self->read_udp_packet(self->recv_buf_.data(), n);
-            for (int i = 1; ok && i < kMaxRecvBatch; ++i) {
-              boost::system::error_code drain_ec;
-              const size_t more = self->socket_.receive_from(
-                  boost::asio::buffer(self->recv_buf_), self->sender_ep_, 0, drain_ec);
-              if (drain_ec) break;
-              ok = self->read_udp_packet(self->recv_buf_.data(), more);
-            }
-            if (!ok || self->closed_) return;
-            self->schedule_timer();
-            self->do_write();
-            self->do_receive();
-          }));
+  socket_.async_wait(boost::asio::ip::udp::socket::wait_read,
+      boost::asio::bind_executor(strand_, [self = shared_from_this()](boost::system::error_code ec) {
+        if (self->closed_ || ec == boost::asio::error::operation_aborted) return;
+        if (ec) {
+          NPRPC_QUIC_ERROR("client recv: {}", ec.message());
+          self->handle_error();
+          return;
+        }
+        const int n = self->receiver_.drain(self->socket_.native_handle(),
+            [&](const auto& from, const PacketSource&, std::span<const uint8_t> packet) {
+              return self->read_udp_packet(from, packet);
+            });
+        if (self->closed_) return;
+        if (n < 0) {
+          NPRPC_QUIC_ERROR("client UDP receive errno={}", -n);
+          self->handle_error();
+          return;
+        }
+        // One ACK/write attempt per drain, including its timer re-arm.
+        self->do_write();
+        self->do_receive();
+      }));
 }
 
-bool QuicNgtcp2ClientConn::read_udp_packet(const uint8_t* data, size_t len)
+bool QuicNgtcp2ClientConn::read_udp_packet(const boost::asio::ip::udp::endpoint& from,
+                                          std::span<const uint8_t> packet)
 {
   if (closed_ || !conn_) return false;
 
   sockaddr_storage lss, rss;
-  auto path = make_path(local_ep_, sender_ep_, lss, rss);
+  auto path = make_path(local_ep_, from, lss, rss);
   ngtcp2_pkt_info pi{};
 
-  int rv = ngtcp2_conn_read_pkt(conn_, &path, &pi, data, len, timestamp_ns());
+  int rv = ngtcp2_conn_read_pkt(conn_, &path, &pi, packet.data(), packet.size(), timestamp_ns());
   if (rv != 0) {
     switch (rv) {
     case NGTCP2_ERR_DRAINING:
