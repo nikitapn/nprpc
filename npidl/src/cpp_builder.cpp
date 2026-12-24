@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 
 #include <boost/container/small_vector.hpp>
 
@@ -1683,6 +1684,10 @@ void CppBuilder::emit_helpers()
   always_full_namespace(true);
   oh << "namespace helper {\n";
   
+  // Two interfaces may have a function of the same name with an argument of
+  // the same name and type: one helper serves both. Of another type it is an
+  // overload.
+  std::set<std::tuple<std::string, std::string, AstTypeDecl*, bool>> emitted;
   for (auto& [unused, s] : ctx_->affa_list) {
     if (s->is_builtin)
       continue;
@@ -1691,6 +1696,10 @@ void CppBuilder::emit_helpers()
       assert(f->function_argument);
       if (is_fundamental(f->type) || f->type->id == FieldType::String ||
           f->type->id == FieldType::Object || f->type->id == FieldType::Fd)
+        continue;
+
+      if (!emitted.emplace(f->function_name, f->function_argument_name, f->type,
+                           f->input_function_argument).second)
         continue;
 
       if (f->input_function_argument) {
