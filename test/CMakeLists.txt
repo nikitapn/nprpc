@@ -598,6 +598,11 @@ if(NPRPC_ENABLE_QUIC)
 endif()
 
 if(NPRPC_ENABLE_QUIC)
+  add_executable(test_quic_frame_reader src/test_quic_frame_reader.cpp)
+  target_include_directories(test_quic_frame_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/quic)
+  target_link_libraries(test_quic_frame_reader PRIVATE nprpc::nprpc GTest::gtest_main)
+  add_test(NAME QuicFrameReader COMMAND test_quic_frame_reader)
+
   add_executable(quic_tls_fixture src/quic_tls_fixture.cpp ${nprpc_test_stub_GENERATED_SOURCES})
   target_include_directories(quic_tls_fixture PRIVATE ${nprpc_test_stub_INCLUDE_DIR})
   target_link_libraries(quic_tls_fixture PRIVATE nprpc::nprpc)

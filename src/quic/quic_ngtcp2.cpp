@@ -17,6 +17,7 @@
 #include <nprpc/impl/telemetry.hpp>
 #include <nprpc/impl/quic_connection_limiter.hpp>
 #include "../logging.hpp"
+#include "quic_frame_reader.hpp"
 
 #include <openssl/ssl.h>
 #include <ngtcp2/ngtcp2.h>
@@ -159,9 +160,6 @@ static constexpr size_t kMaxWriteVecs = 32;
 // Hard limit of the buffer passed to the kernel for UDP GSO:
 // UDP total length is a 16-bit field, so the payload is at most 65535 bytes.
 static constexpr size_t kGsoMaxBytes = 65535;
-
-// Sanity limit on NPRPC frame size
-static constexpr uint32_t kMaxNprpcFrame = 64u * 1024 * 1024; // 64 MB
 
 // ---------------------------------------------------------------------------
 // Monotonic timestamp (nanoseconds), same workaround as HTTP/3
@@ -341,6 +339,16 @@ static void send_gso(int fd,
     NPRPC_QUIC_ERROR("send_gso failed errno={}", errno);
 }
 
+// A short packet ends ngtcp2's GSO batch. Keep full segments for bulk
+// writes and queued frames, but let an isolated RPC or the last fragment
+// use only the bytes it needs. A FIN without data also needs no padding.
+static uint32_t stream_write_flags(const std::array<ngtcp2_vec, kMaxWriteVecs>& vecs,
+                                   size_t count, size_t packet_size)
+{
+  return count > 1 || (count == 1 && vecs[0].len >= packet_size)
+      ? NGTCP2_WRITE_STREAM_FLAG_PADDING : NGTCP2_WRITE_STREAM_FLAG_NONE;
+}
+
 static size_t build_unsent_vecs(const std::deque<flat_buffer>& queue,
                                 uint64_t acked_offset,
                                 uint64_t sent_offset,
@@ -436,7 +444,9 @@ public:
     int accepted = 0;
     const auto nwrite = ngtcp2_conn_writev_datagram(
         conn, path, pi, dest, destlen, &accepted,
-        NGTCP2_WRITE_DATAGRAM_FLAG_PADDING, 0, &vec, 1, ts);
+        frames_.size() > 1 ? NGTCP2_WRITE_DATAGRAM_FLAG_PADDING
+                           : NGTCP2_WRITE_DATAGRAM_FLAG_NONE,
+        0, &vec, 1, ts);
     if (accepted) {
       g_quic_stats.datagrams_sent.fetch_add(1, std::memory_order_relaxed);
       pop();
@@ -473,15 +483,6 @@ static bool copy_datagram_frame(const uint8_t* data, size_t len, flat_buffer& fr
   std::memcpy(mb.data(), data, len);
   frame.commit(len);
   return true;
-}
-
-static uint64_t queued_bytes(const std::deque<flat_buffer>& queue)
-{
-  uint64_t total = 0;
-  for (const auto& chunk : queue) {
-    total += static_cast<uint64_t>(chunk.size());
-  }
-  return total;
 }
 
 } // anonymous namespace
@@ -597,7 +598,7 @@ private:
   uint32_t   version_;
 
   int64_t    rpc_stream_id_ = -1;
-  flat_buffer rx_buf_{flat_buffer::default_initial_size()};
+  QuicFrameReader rpc_rx_;
   std::deque<flat_buffer> write_queue_;
   uint64_t   tx_stream_acked_offset_ = 0;
   uint64_t   tx_stream_sent_offset_  = 0;
@@ -1067,7 +1068,7 @@ ngtcp2_ssize QuicNgtcp2ServerConn::write_data_stream(ngtcp2_conn* conn,
     const bool fin = stream.last_queued && !stream.fin_sent && vec_count < vecs.size();
     if (vec_count == 0 && !fin) continue;
 
-    uint32_t flags = NGTCP2_WRITE_STREAM_FLAG_PADDING;
+    uint32_t flags = stream_write_flags(vecs, vec_count, destlen);
     if (fin) flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
     ngtcp2_ssize ndatalen = -1;
     const auto nwrite = ngtcp2_conn_writev_stream(
@@ -1150,8 +1151,6 @@ void QuicNgtcp2ServerConn::do_write()
 
   // ngtcp2_write_pkt callback: ngtcp2 calls this once per packet slot while
   // building the contiguous GSO buffer.  user_data = this.
-  // WRITE_STREAM_FLAG_PADDING pads each packet to max_tx_udp_payload_size so
-  // all segments in the GSO batch are the same size (required by the kernel).
   auto write_pkt_cb = [](ngtcp2_conn* conn, ngtcp2_path* path,
                           ngtcp2_pkt_info* pi, uint8_t* dest, size_t destlen,
                           ngtcp2_tstamp ts, void* user_data) -> ngtcp2_ssize {
@@ -1178,7 +1177,7 @@ void QuicNgtcp2ServerConn::do_write()
       ngtcp2_ssize ndatalen = 0;
       auto nwrite = ngtcp2_conn_writev_stream(
           conn, path, pi, dest, destlen, &ndatalen,
-          NGTCP2_WRITE_STREAM_FLAG_PADDING,
+          stream_write_flags(vecs, vec_count, destlen),
           self->rpc_stream_id_, vecs.data(), vec_count, ts);
       // std::cerr << "[cb] writev_stream nwrite=" << nwrite << " ndatalen=" << ndatalen << "\n";
       if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
@@ -1208,38 +1207,6 @@ void QuicNgtcp2ServerConn::do_write()
       write_pkt_cb, timestamp_ns());
 
   schedule_timer();
-
-  if (!write_queue_.empty() && (nwrite == 0 || (nwrite > 0 && gso_size < 256))) {
-    ngtcp2_conn_info cinfo{};
-    ngtcp2_conn_get_conn_info2(conn_, &cinfo);
-    const auto queue_bytes_now = queued_bytes(write_queue_);
-    const auto stream_end_offset = tx_stream_acked_offset_ + queue_bytes_now;
-    const auto unacked_bytes = tx_stream_sent_offset_ > tx_stream_acked_offset_
-                                   ? tx_stream_sent_offset_ - tx_stream_acked_offset_
-                                   : 0;
-    const auto unsent_bytes = stream_end_offset > tx_stream_sent_offset_
-                                  ? stream_end_offset - tx_stream_sent_offset_
-                                  : 0;
-    const auto now = timestamp_ns();
-    const auto expiry = ngtcp2_conn_get_expiry2(conn_);
-    const auto wait_ns = expiry == UINT64_MAX ? UINT64_MAX
-                                               : (expiry > now ? expiry - now : 0);
-    // std::cerr << "[srv-tx] nwrite=" << nwrite
-    //           << " gso=" << gso_size
-    //           << " queue=" << write_queue_.size()
-    //           << " queue_bytes=" << queue_bytes_now
-    //           << " sent_off=" << tx_stream_sent_offset_
-    //           << " acked_off=" << tx_stream_acked_offset_
-    //           << " unacked_bytes=" << unacked_bytes
-    //           << " unsent_bytes=" << unsent_bytes
-    //           << " cwnd=" << cinfo.cwnd
-    //           << " bif=" << cinfo.bytes_in_flight
-    //           << " cwnd_left=" << ngtcp2_conn_get_cwnd_left2(conn_)
-    //           << " send_quantum=" << ngtcp2_conn_get_send_quantum2(conn_)
-    //           << " srtt_ns=" << cinfo.smoothed_rtt
-    //           << " latest_rtt_ns=" << cinfo.latest_rtt
-    //           << " wait_ns=" << wait_ns << "\n";
-  }
 
   if (nwrite < 0) {
     NPRPC_QUIC_ERROR("write error: {}", ngtcp2_strerror(static_cast<int>(nwrite)));
@@ -1432,32 +1399,14 @@ void QuicNgtcp2ServerConn::on_stream_data(int64_t stream_id,
     return;
   }
 
-  auto mb = rx_buf_.prepare(len);
-  std::memcpy(mb.data(), data, len);
-  rx_buf_.commit(len);
-
   ngtcp2_conn_extend_max_stream_offset(conn_, stream_id, len);
   ngtcp2_conn_extend_max_offset(conn_, len);
 
-  // Dispatch complete NPRPC frames
-  while (rx_buf_.size() >= sizeof(uint32_t)) {
-    uint32_t frame_len = 0;
-    std::memcpy(&frame_len, rx_buf_.data_ptr(), sizeof(frame_len));
-
-    if (frame_len < sizeof(impl::flat::Header) || frame_len > kMaxNprpcFrame) {
-      NPRPC_QUIC_ERROR("invalid frame length: {}", frame_len);
-      handle_error();
-      return;
-    }
-    if (rx_buf_.size() < frame_len) break;
-
-    flat_buffer frame{frame_len};
-    auto wmb = frame.prepare(frame_len);
-    std::memcpy(wmb.data(), rx_buf_.data_ptr(), frame_len);
-    frame.commit(frame_len);
-    rx_buf_.consume(frame_len);
-
-    session_->dispatch_request(frame);
+  if (!rpc_rx_.feed({data, len}, [this](flat_buffer& frame) {
+        session_->dispatch_request(frame);
+      })) {
+    NPRPC_QUIC_ERROR("invalid frame length: {}", rpc_rx_.frame_length());
+    handle_error();
   }
 }
 
@@ -2124,9 +2073,9 @@ private:
   ngtcp2_cid dcid_; // server's initial destination CID (random)
 
   int64_t     rpc_stream_id_ = -1;
-  flat_buffer rx_buf_{flat_buffer::default_initial_size()};
+  QuicFrameReader rpc_rx_;
   // Server-opened streams, each carrying one NPRPC stream.
-  std::unordered_map<int64_t, flat_buffer> data_stream_rx_;
+  std::unordered_map<int64_t, QuicFrameReader> data_stream_rx_;
   DatagramQueue datagrams_;
   std::deque<flat_buffer> write_queue_;
   uint64_t    tx_stream_acked_offset_ = 0;
@@ -2447,7 +2396,7 @@ void QuicNgtcp2ClientConn::do_write()
 
   // std::cerr << "We are here!\n";
   // ngtcp2_write_pkt callback: called once per packet slot by
-  // ngtcp2_conn_write_aggregate_pkt2.  user_data = this.
+  // ngtcp2_conn_write_aggregate_pkt.  user_data = this.
   auto write_pkt_cb = [](ngtcp2_conn* conn, ngtcp2_path* path,
                           ngtcp2_pkt_info* pi, uint8_t* dest, size_t destlen,
                           ngtcp2_tstamp ts, void* user_data) -> ngtcp2_ssize {
@@ -2474,7 +2423,7 @@ void QuicNgtcp2ClientConn::do_write()
       ngtcp2_ssize ndatalen = 0;
       auto nwrite = ngtcp2_conn_writev_stream(
           conn, path, pi, dest, destlen, &ndatalen,
-          NGTCP2_WRITE_STREAM_FLAG_PADDING,
+          stream_write_flags(vecs, vec_count, destlen),
           self->rpc_stream_id_, vecs.data(), vec_count, ts);
       // std::cerr << "[cli-cb] writev_stream nwrite=" << nwrite << " ndatalen=" << ndatalen << "\n";
       if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED ||
@@ -2504,38 +2453,6 @@ void QuicNgtcp2ClientConn::do_write()
       write_pkt_cb, timestamp_ns());
 
   schedule_timer();
-
-  if (!write_queue_.empty() && (nwrite == 0 || (nwrite > 0 && gso_size < 256))) {
-    ngtcp2_conn_info cinfo{};
-    ngtcp2_conn_get_conn_info2(conn_, &cinfo);
-    const auto queue_bytes_now = queued_bytes(write_queue_);
-    const auto stream_end_offset = tx_stream_acked_offset_ + queue_bytes_now;
-    const auto unacked_bytes = tx_stream_sent_offset_ > tx_stream_acked_offset_
-                                   ? tx_stream_sent_offset_ - tx_stream_acked_offset_
-                                   : 0;
-    const auto unsent_bytes = stream_end_offset > tx_stream_sent_offset_
-                                  ? stream_end_offset - tx_stream_sent_offset_
-                                  : 0;
-    const auto now = timestamp_ns();
-    const auto expiry = ngtcp2_conn_get_expiry2(conn_);
-    const auto wait_ns = expiry == UINT64_MAX ? UINT64_MAX
-                                               : (expiry > now ? expiry - now : 0);
-    // std::cerr << "[cli-tx] nwrite=" << nwrite
-    //           << " gso=" << gso_size
-    //           << " queue=" << write_queue_.size()
-    //           << " queue_bytes=" << queue_bytes_now
-    //           << " sent_off=" << tx_stream_sent_offset_
-    //           << " acked_off=" << tx_stream_acked_offset_
-    //           << " unacked_bytes=" << unacked_bytes
-    //           << " unsent_bytes=" << unsent_bytes
-    //           << " cwnd=" << cinfo.cwnd
-    //           << " bif=" << cinfo.bytes_in_flight
-    //           << " cwnd_left=" << ngtcp2_conn_get_cwnd_left2(conn_)
-    //           << " send_quantum=" << ngtcp2_conn_get_send_quantum2(conn_)
-    //           << " srtt_ns=" << cinfo.smoothed_rtt
-    //           << " latest_rtt_ns=" << cinfo.latest_rtt
-    //           << " wait_ns=" << wait_ns << "\n";
-  }
 
   if (nwrite < 0) {
     NPRPC_QUIC_ERROR("client write: {}", ngtcp2_strerror(static_cast<int>(nwrite)));
@@ -2672,32 +2589,13 @@ void QuicNgtcp2ClientConn::on_stream_data(int64_t stream_id,
     return;
   }
 
-  auto& rx_buf_ = stream_id == rpc_stream_id_ ? this->rx_buf_ : data_stream_rx_[stream_id];
-  auto mb = rx_buf_.prepare(len);
-  std::memcpy(mb.data(), data, len);
-  rx_buf_.commit(len);
-
   if (conn_) {
     ngtcp2_conn_extend_max_stream_offset(conn_, stream_id, len);
     ngtcp2_conn_extend_max_offset(conn_, len);
   }
 
-  // Dispatch complete NPRPC response frames
-  while (rx_buf_.size() >= sizeof(uint32_t)) {
-    uint32_t frame_len = 0;
-    std::memcpy(&frame_len, rx_buf_.data_ptr(), sizeof(frame_len));
-    if (frame_len < sizeof(impl::flat::Header) || frame_len > kMaxNprpcFrame) {
-      NPRPC_QUIC_ERROR("client: invalid frame length: {}", frame_len);
-      handle_error(); return;
-    }
-    if (rx_buf_.size() < frame_len) break;
-
-    flat_buffer frame{frame_len};
-    auto wmb = frame.prepare(frame_len);
-    std::memcpy(wmb.data(), rx_buf_.data_ptr(), frame_len);
-    frame.commit(frame_len);
-    rx_buf_.consume(frame_len);
-
+  auto& reader = stream_id == rpc_stream_id_ ? rpc_rx_ : data_stream_rx_[stream_id];
+  const bool valid = reader.feed({data, len}, [this](flat_buffer& frame) {
     // Check message type: Answer -> match pending request, Request -> server push (stream chunk)
     impl::flat::Header_Direct hdr(frame, 0);
     if (hdr.msg_type() == impl::MessageType::Answer) {
@@ -2715,6 +2613,10 @@ void QuicNgtcp2ClientConn::on_stream_data(int64_t stream_id,
       if (request_dispatch_)
         request_dispatch_(frame);
     }
+  });
+  if (!valid) {
+    NPRPC_QUIC_ERROR("client: invalid frame length: {}", reader.frame_length());
+    handle_error();
   }
 }
 
