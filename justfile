@@ -192,6 +192,8 @@ docs-serve port="8080":
 run-benchmarks *args: (bt "nprpc_benchmarks")
     #!/usr/bin/env bash
     set -euo pipefail
+    # Both QUIC peers load the short-lived localhost certificate at startup.
+    bash certs/create.sh --if-stale
     just _ensure-bpf "{{build_dir}}/benchmark/benchmark_server"
     just _kill-test-procs
     "./{{build_dir}}/benchmark/nprpc_benchmarks" {{args}} 2>&1 #\
