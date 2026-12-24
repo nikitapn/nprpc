@@ -251,6 +251,11 @@ interface TestStreams {
 	bidi_stream<AAA, AAA> EchoObjectStream(suffix: in string);
 }
 
+interface TestDatagramStreams {
+	// Both ways as datagrams, over QUIC
+	[unreliable] bidi_stream<vector<u8>, vector<u8>> Echo(xor_mask: in u8);
+}
+
 interface AsyncTest {
   // Test method with no return value
   void Method1(arg1: u32, arg2: string);

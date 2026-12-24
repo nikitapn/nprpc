@@ -235,6 +235,43 @@ TEST_F(NprpcTest, TestQuicStreamPaths)
   EXPECT_GE(stats.datagrams_sent.load(), sent + 100);
   EXPECT_GT(stats.datagrams_received.load(), delivered);
 }
+
+// Marked [unreliable], a bidi stream sends datagrams each way.
+TEST_F(NprpcTest, TestQuicDatagramBidiStream)
+{
+  class Servant : public nprpc::test::ITestDatagramStreams_Servant
+  {
+  public:
+    ::nprpc::Task<> Echo(uint8_t xor_mask, nprpc::BidiStream<std::vector<uint8_t>, std::vector<uint8_t>> stream) override
+    {
+      while (auto value = co_await stream.reader) {
+        for (auto& byte : *value) byte ^= xor_mask;
+        stream.writer.write(std::move(*value));
+      }
+      stream.writer.close();
+    }
+  } servant;
+  const auto& stats = nprpc::impl::quic_transport_stats();
+  auto obj = bind_and_resolve<nprpc::test::TestDatagramStreams>(
+      servant, nprpc::ObjectActivationFlags::quic, "streams_quic_datagram_bidi");
+  const auto sent = stats.datagrams_sent.load();
+  size_t received = 0;
+  auto [writer, reader] = obj->Echo(0x5A);
+  for (int i = 0; i < 100; ++i) {
+    EXPECT_TRUE(writer.write(std::vector<uint8_t>(900, uint8_t(i))));
+    // Paced, as nothing else holds a datagram writer back.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  writer.close();
+  for (auto& value : reader) {
+    EXPECT_EQ(value.size(), 900u);
+    ++received;
+  }
+  EXPECT_GT(received, 0u);
+  // There and back again; the reader keeps no more than its window.
+  EXPECT_GE(stats.datagrams_sent.load(), sent + 150);
+}
 #endif // NPRPC_QUIC_ENABLED
 
 TEST_F(NprpcTest, TestObjectStream)

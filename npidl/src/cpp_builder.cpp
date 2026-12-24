@@ -2142,7 +2142,8 @@ void CppBuilder::proxy_stream_call(AstFunctionDecl* fn)
     auto* sd = fn->stream_decl;
     oc << "  auto session = "
       "::nprpc::impl::g_rpc->get_session(this->get_endpoint());\n";
-    oc << "  auto stream_id = ::nprpc::impl::StreamManager::generate_stream_id();\n";
+    oc << "  auto stream_id = ::nprpc::impl::StreamManager::generate_stream_id("
+       << (fn->is_reliable ? "" : "true") << ");\n";
     oc << "  ";
     emit_stream_writer_type(*this, sd->stream_in_type(), oc,
     [this](AstTypeDecl* t, std::ostream& os){ emit_type(t, os); });
@@ -2198,7 +2199,8 @@ void CppBuilder::proxy_stream_call(AstFunctionDecl* fn)
     auto* sd = fn->stream_decl;
     oc << "  auto session = "
       "::nprpc::impl::g_rpc->get_session(this->get_endpoint());\n";
-    oc << "  auto stream_id = ::nprpc::impl::StreamManager::generate_stream_id();\n";
+    oc << "  auto stream_id = ::nprpc::impl::StreamManager::generate_stream_id("
+       << (fn->is_reliable ? "" : "true") << ");\n";
     oc << "  ";
     emit_stream_writer_type(*this, sd->stream_in_type(), oc,
     [this](AstTypeDecl* t, std::ostream& os){ emit_type(t, os); });

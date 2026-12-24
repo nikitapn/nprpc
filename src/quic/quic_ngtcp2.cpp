@@ -2814,6 +2814,12 @@ public:
   {
     ctx_.remote_endpoint = ep;
     conn_ = make_conn();
+    // For what a client writes to an [unreliable] stream. Not send_datagram():
+    // a stream ends with its connection, and must not open another.
+    ctx_.stream_manager->set_send_datagram_callback([cell = self_cell_](flat_buffer&& frame) {
+      auto session = std::static_pointer_cast<QuicNgtcp2ClientSession>(cell->lock());
+      return session && session->current_conn()->send_datagram(std::move(frame));
+    });
   }
 
   ~QuicNgtcp2ClientSession() override { current_conn()->close(); }
