@@ -553,10 +553,27 @@ bool SharedMemoryConnection::send_datagram(flat_buffer&& buffer)
   // waiter on wq_: the peer deliberately sends no reply, and a waiter would
   // either time out (and log) or sit forever and steal later replies that
   // are matched by queue position on this transport.
-  if (!channel_ || buffer.size() == 0)
+  if (!channel_)
     return false;
-  if (server_dead_.load())
+  if (buffer.size() == 0 || server_dead_.load()) {
+    discard_reservation(buffer);
     return false;
+  }
+
+  // As on the request paths: a stub may have built the message in a ring slot
+  // already. That slot is the message; a copy of it in another would go out,
+  // and the ring would stall at the first.
+  if (buffer.is_view_mode() && buffer.has_write_reservation()) {
+    LockFreeRingBuffer::WriteReservation built;
+    built.data = buffer.data_ptr();
+    built.max_size = buffer.max_size();
+    built.slot_idx = buffer.reservation_write_idx();
+    built.valid = true;
+    const size_t size = buffer.size();
+    buffer.release_write_view();
+    channel_->commit_write(built, size, buffer.fds());
+    return true;
+  }
 
   auto rsv = channel_->reserve_write(buffer.size());
   if (!rsv) {

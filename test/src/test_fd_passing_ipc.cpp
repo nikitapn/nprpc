@@ -1,15 +1,18 @@
 // Copyright (c) 2021-2026, Nikita Pennie <nikitapnn1@gmail.com>
 // SPDX-License-Identifier: MIT
 
-// File descriptors between two processes over shared memory: a forked child
-// serves TestFd, the parent calls it.  Its own executable, because the fork
+// File descriptors and one-way calls between two processes over shared memory:
+// a forked child serves, the parent calls it.  Its own executable, because the fork
 // has to happen before either side starts an Rpc (and its threads).
 
+#include <atomic>
 #include <cerrno>
 #include <fcntl.h>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -69,6 +72,27 @@ public:
   }
 };
 
+// Counts the calls nobody waits for.
+class TestUnreliableImpl : public nprpc::test::ITestUnreliable_Servant
+{
+  std::atomic<uint32_t> count_{0};
+  std::atomic<uint32_t> bytes_{0};
+
+public:
+  void FireAndForget(uint32_t a, nprpc::flat::Boolean, nprpc::flat::Span<uint8_t> c) override
+  {
+    if (a == count_)
+      bytes_ += static_cast<uint32_t>(c.size());
+    ++count_;
+  }
+
+  // Whether `a` calls have come, in order and with this many bytes among them.
+  bool ReliableCall(uint32_t a, nprpc::flat::Boolean, nprpc::flat::Span<uint8_t> c) override
+  {
+    return count_ == a && bytes_ == c.size();
+  }
+};
+
 nprpc::Rpc* make_rpc()
 {
   auto* rpc = nprpc::RpcBuilder()
@@ -90,10 +114,13 @@ nprpc::Rpc* make_rpc()
                     .with_lifespan(nprpc::PoaPolicy::Lifespan::Persistent)
                     .build();
     TestFdImpl servant;
+    TestUnreliableImpl one_way;
     const auto oid =
         poa->activate_object(&servant, nprpc::ObjectActivationFlags::shm);
+    const auto one_way_oid =
+        poa->activate_object(&one_way, nprpc::ObjectActivationFlags::shm);
 
-    const auto ior = oid.to_string() + "\n";
+    const auto ior = oid.to_string() + "\n" + one_way_oid.to_string() + "\n";
     if (::write(ior_out, ior.data(), ior.size()) ==
         static_cast<ssize_t>(ior.size())) {
       ::close(ior_out);
@@ -155,6 +182,26 @@ TEST(FdPassingIpc, AcrossProcesses)
     EXPECT_EQ(length, 9u);
     ASSERT_TRUE(out);
     EXPECT_EQ(read_all(out.get()), "out param" + child_tag);
+
+    // A stub builds these in a ring slot too. Sent as a copy in another, they
+    // left the first claimed for good, and no later call was ever read.
+    const auto rest = std::string_view(ior).substr(ior.find('\n') + 1);
+    nprpc::Object* raw_one_way =
+        nprpc::Object::from_string(rest.substr(0, rest.find('\n')));
+    ASSERT_NE(raw_one_way, nullptr);
+    auto one_way = nprpc::ObjectPtr(nprpc::narrow<nprpc::test::TestUnreliable>(raw_one_way));
+    ASSERT_TRUE(one_way);
+    one_way->set_timeout(2000);
+    // More of them than the ring has slots.
+    std::vector<uint8_t> seven(7, 1);
+    for (uint32_t i = 0; i < 1500; ++i) {
+      one_way->FireAndForget(i, true, nprpc::flat::make_read_only_span(seven));
+      if (i % 100 == 99) {
+        std::vector<uint8_t> all((i + 1) * 7);
+        EXPECT_TRUE(one_way->ReliableCall(i + 1, true, nprpc::flat::make_read_only_span(all))) << i;
+      }
+    }
+    EXPECT_EQ(obj->ReadAll(make_pipe("and still").get()), "and still" + child_tag);
   }
 
   ::close(done_pipe[1]);
