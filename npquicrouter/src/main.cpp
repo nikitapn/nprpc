@@ -896,7 +896,11 @@ static void print_stats(std::ostream& out, const std::string& extra = {}) {
 }
 
 class TcpSession : public std::enable_shared_from_this<TcpSession> {
-    static constexpr size_t kPeekBufSize = 2048; // covers TLS 1.3 ClientHellos up to ~900 bytes
+    // Max TLS plaintext record is 16384 bytes + 5-byte record header.
+    // Post-quantum TLS 1.3 ClientHellos (e.g. X25519MLKEM768) routinely span
+    // multiple TCP segments and can exceed 2048 bytes with session tickets.
+    static constexpr size_t kInitialPeekBufSize = 2048;
+    static constexpr size_t kMaxPeekBufSize = 16384 + 5;
     static constexpr size_t kSpliceBufSize = 32768;
 
     tcp::socket client_;
@@ -906,8 +910,8 @@ class TcpSession : public std::enable_shared_from_this<TcpSession> {
     asio::steady_timer peek_timer_;
     const int peek_timeout_sec_;
 
-    std::array<uint8_t, kPeekBufSize>   peek_buf_{};
-    size_t                               peek_len_ = 0;
+    std::vector<uint8_t> peek_buf_;
+    size_t               peek_len_ = 0;
 
     // Splice buffers — allocated only after handshake
     std::vector<uint8_t> c2b_buf_; // client → backend
@@ -939,22 +943,63 @@ public:
                 self->client_.close(ignored);
             });
         }
-        // Read enough to capture a TLS ClientHello (typically < 300 bytes)
-        client_.async_read_some(
-            asio::buffer(peek_buf_),
-            [self = shared_from_this()](boost::system::error_code ec, size_t n) {
-                self->peek_timer_.cancel();
-                if (ec) return;
-                self->peek_len_ = n;
-                self->on_peek();
-            });
+        peek_buf_.resize(kInitialPeekBufSize);
+        peek_more();
     }
 
 private:
-    void on_peek() {
-        const auto span = std::span<const uint8_t>(peek_buf_.data(), peek_len_);
-        const std::string_view sni = sni_from_tls_record(span);
+    void peek_more() {
+        if (peek_len_ == peek_buf_.size()) {
+            const size_t next_size = std::min(peek_buf_.size() * 2, kMaxPeekBufSize);
+            if (next_size == peek_buf_.size()) {
+                peek_timer_.cancel();
+                on_peek({});
+                return;
+            }
+            peek_buf_.resize(next_size);
+        }
 
+        client_.async_read_some(
+            asio::buffer(peek_buf_.data() + peek_len_, peek_buf_.size() - peek_len_),
+            [self = shared_from_this()](boost::system::error_code ec, size_t n) {
+                if (ec) {
+                    self->peek_timer_.cancel();
+                    return;
+                }
+                self->peek_len_ += n;
+                const auto span = std::span<const uint8_t>(self->peek_buf_.data(), self->peek_len_);
+                const std::string_view sni = sni_from_tls_record(span);
+                if (!sni.empty()) {
+                    self->peek_timer_.cancel();
+                    self->on_peek(sni);
+                    return;
+                }
+
+                // Stop immediately if this isn't a TLS Handshake ClientHello, if
+                // we've already received the entire TLS record without finding an
+                // SNI, or if we hit the peek buffer cap.
+                bool complete_or_invalid = false;
+                if (self->peek_len_ >= 1u && self->peek_buf_[0] != 0x16u) {
+                    complete_or_invalid = true;
+                } else if (self->peek_len_ >= 6u && self->peek_buf_[5] != 0x01u) {
+                    complete_or_invalid = true;
+                } else if (self->peek_len_ >= 5u) {
+                    const size_t record_len =
+                        (size_t(self->peek_buf_[3]) << 8) | self->peek_buf_[4];
+                    if (self->peek_len_ >= 5u + record_len)
+                        complete_or_invalid = true;
+                }
+                if (complete_or_invalid || self->peek_len_ >= kMaxPeekBufSize) {
+                    self->peek_timer_.cancel();
+                    self->on_peek({});
+                    return;
+                }
+
+                self->peek_more();
+            });
+    }
+
+    void on_peek(std::string_view sni) {
         const ResolvedRoute* route = routes_.lookup_tcp(sni);
         if (!route) {
             std::cerr << "[TCP] No route for SNI '" << sni
@@ -994,6 +1039,8 @@ private:
             backend_,
             asio::buffer(peek_buf_.data(), peek_len_),
             [self = shared_from_this()](boost::system::error_code ec, size_t) {
+                self->peek_buf_.clear();
+                self->peek_buf_.shrink_to_fit();
                 if (ec) return;
                 self->splice_c2b();
                 self->splice_b2c();
