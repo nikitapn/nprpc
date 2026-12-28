@@ -75,7 +75,8 @@ namespace nprpc::impl {
 //      read_cursor = {slot+1, (payload_off + claimed_size) % buffer_size}.
 //
 // Synchronization:
-// - write_cursor: claimed via CAS (acq_rel).
+// - write_cursor: claimed via CAS (acq_rel); loaded with acquire, so that a
+//   producer reads read_cursor after it.
 // - actual_size: zero at init, release-zeroed by consumer, release-set by
 //   producer.
 // - read_cursor: single-consumer, release store so producers' acquire load
