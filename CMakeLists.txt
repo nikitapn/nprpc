@@ -217,7 +217,7 @@ if(NPRPC_ENABLE_HTTP3)
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
   add_subdirectory(third_party/nghttp3 EXCLUDE_FROM_ALL)
 
-  if(UNIX AND NOT WIN32)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(libbpf QUIET IMPORTED_TARGET libbpf)
     find_program(CLANG_EXECUTABLE NAMES clang)
@@ -622,6 +622,10 @@ if(NPRPC_ENABLE_HTTP3)
 endif()
 
 # Platform-specific settings
+if(APPLE)
+  # IPV6_RECVPKTINFO and IPV6_PKTINFO, for the QUIC listener.
+  target_compile_definitions(nprpc PRIVATE __APPLE_USE_RFC_3542)
+endif()
 if(WIN32 AND NPRPC_NEED_OPENSSL)
   target_link_libraries(nprpc PUBLIC crypt32)
 endif()

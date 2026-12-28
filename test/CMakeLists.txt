@@ -518,16 +518,19 @@ exit \$RESULT
                 WORLD_READ WORLD_EXECUTE
   )
   
-  add_test(
-    NAME HTTP3Transport
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/run_http3_tests.sh
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-  
-  set_tests_properties(HTTP3Transport PROPERTIES
-    TIMEOUT 60
-    LABELS "http3;integration"
-  )
+  # Needs setcap and a curl with HTTP/3.  Http3Client covers other systems.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(
+      NAME HTTP3Transport
+      COMMAND ${CMAKE_CURRENT_BINARY_DIR}/run_http3_tests.sh
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+
+    set_tests_properties(HTTP3Transport PROPERTIES
+      TIMEOUT 60
+      LABELS "http3;integration"
+    )
+  endif()
   
   # Add dependency on the server test executable
   if(TARGET nprpc_test)
@@ -610,6 +613,9 @@ if(NPRPC_ENABLE_QUIC)
   add_executable(test_quic_udp_receiver src/test_quic_udp_receiver.cpp)
   target_include_directories(test_quic_udp_receiver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/quic)
   target_link_libraries(test_quic_udp_receiver PRIVATE nprpc::nprpc GTest::gtest_main)
+  if(APPLE)
+    target_compile_definitions(test_quic_udp_receiver PRIVATE __APPLE_USE_RFC_3542)
+  endif()
   add_test(NAME QuicUdpReceiver COMMAND test_quic_udp_receiver)
 
   add_executable(quic_tls_fixture src/quic_tls_fixture.cpp ${nprpc_test_stub_GENERATED_SOURCES})
@@ -621,14 +627,35 @@ if(NPRPC_ENABLE_QUIC)
     add_test(NAME QuicTLS COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/quic_tls_test.py $<TARGET_FILE:quic_tls_fixture>)
     set_tests_properties(QuicTLS PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+    add_test(NAME QuicListenerLimits COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/quic_listener_limits_test.py
+      $<TARGET_FILE:quic_tls_fixture>
+      ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key)
+    set_tests_properties(QuicListenerLimits PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+  endif()
+endif()
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(TARGET npidl AND Python3_Interpreter_FOUND)
+  add_test(NAME NpidlSchemaHash COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/npidl/test/integration_tests/schema_hash_test.py $<TARGET_FILE:npidl>)
+endif()
+
+if(NPRPC_ENABLE_HTTP3)
+  add_executable(http3_rebinding_fixture src/http3_rebinding_fixture.cpp)
+  target_link_libraries(http3_rebinding_fixture PRIVATE nprpc::nprpc)
+  add_dependencies(nprpc_test http3_rebinding_fixture)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Http3Client COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/http3_transport_test.py $<TARGET_FILE:http3_rebinding_fixture>
+      ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key)
+    set_tests_properties(Http3Client PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
   endif()
 endif()
 
 if(NPRPC_ENABLE_HTTP3 AND NPRPC_BUILD_ROUTER)
-  add_executable(http3_rebinding_fixture src/http3_rebinding_fixture.cpp)
-  target_link_libraries(http3_rebinding_fixture PRIVATE nprpc::nprpc)
   # The test runs these, and the usual test targets are what gets built before it.
-  add_dependencies(nprpc_test http3_rebinding_fixture npquicrouter)
+  add_dependencies(nprpc_test npquicrouter)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME Http3RouterRebinding COMMAND ${Python3_EXECUTABLE}
@@ -636,13 +663,6 @@ if(NPRPC_ENABLE_HTTP3 AND NPRPC_BUILD_ROUTER)
       $<TARGET_FILE:http3_rebinding_fixture> $<TARGET_FILE:npquicrouter>
       ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key)
     set_tests_properties(Http3RouterRebinding PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
-    add_test(NAME NpidlSchemaHash COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_SOURCE_DIR}/npidl/test/integration_tests/schema_hash_test.py $<TARGET_FILE:npidl>)
-    add_test(NAME QuicListenerLimits COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/quic_listener_limits_test.py
-      $<TARGET_FILE:quic_tls_fixture>
-      ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key)
-    set_tests_properties(QuicListenerLimits PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
     add_test(NAME RouterLimits COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/router_limits_test.py
       $<TARGET_FILE:http3_rebinding_fixture> $<TARGET_FILE:npquicrouter>

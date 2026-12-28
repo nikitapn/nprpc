@@ -194,8 +194,13 @@ size_t default_http3_worker_count() noexcept
 
 size_t effective_http3_worker_count() noexcept
 {
+#if defined(__APPLE__)
+  // SO_REUSEPORT does not spread UDP flows here: one socket gets them all.
+  return 1;
+#else
   return g_cfg.http3_worker_count != 0 ? g_cfg.http3_worker_count
                                        : default_http3_worker_count();
+#endif
 }
 
 #if defined(SO_REUSEPORT)
@@ -5161,6 +5166,17 @@ void Http3Server::send_aggregated(
   msg.msg_namelen = static_cast<socklen_t>(remote_ep.size());
   msg.msg_iov = &msg_iov;
   msg.msg_iovlen = 1;
+
+#ifndef UDP_SEGMENT
+  // Nobody below splits the batch, and sent whole it would be one datagram.
+  if (gso_size && len > gso_size) {
+    for (size_t off = 0; off < len; off += gso_size)
+      ::sendto(socket_.native_handle(), data + off,
+               std::min(gso_size, len - off), MSG_DONTWAIT, ep_data,
+               static_cast<socklen_t>(remote_ep.size()));
+    return;
+  }
+#endif
 
 #ifdef UDP_SEGMENT
   alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(std::uint16_t))]{};
