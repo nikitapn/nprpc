@@ -3,11 +3,13 @@
 
 #pragma once
 
+#include <nprpc/export.hpp>
+
 #include <stdexcept>
 
 namespace nprpc {
 /// Base of every exception NPRPC raises, including those declared in IDL.
-class Exception : public std::runtime_error
+class NPRPC_EXCEPTION_TYPE Exception : public std::runtime_error
 {
 public:
   /// An exception with message `msg`.
@@ -24,7 +26,7 @@ public:
 };
 
 /// Thrown when an async RPC call is cancelled via std::stop_token.
-class OperationCancelled : public Exception
+class NPRPC_EXCEPTION_TYPE OperationCancelled : public Exception
 {
 public:
   /// The exception, with message "OperationCancelled".

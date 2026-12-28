@@ -121,8 +121,9 @@ bool CachedFile::load(const std::filesystem::path& path, size_t mmap_threshold)
              static_cast<unsigned long long>(mtime_.time_since_epoch().count()));
     etag_ = buf;
 
-    auto sys = std::chrono::clock_cast<std::chrono::system_clock>(mtime_);
-    time_t tt = std::chrono::system_clock::to_time_t(sys);
+    auto sys = std::filesystem::file_time_type::clock::to_sys(mtime_);
+    time_t tt = std::chrono::system_clock::to_time_t(
+        std::chrono::time_point_cast<std::chrono::system_clock::duration>(sys));
     struct tm gmt{};
     gmtime_r(&tt, &gmt);
     char date_buf[32];

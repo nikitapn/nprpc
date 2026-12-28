@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include "common/pipe_cloexec.hpp"
 #include <nprpc/impl/nprpc_impl.hpp>
 #include <nprpc_nameserver.hpp>
 #include <nprpc_test.hpp>
@@ -48,7 +49,7 @@ std::string read_all(int fd)
 UniqueFd make_pipe(std::string_view content)
 {
   int fds[2];
-  if (::pipe2(fds, O_CLOEXEC) != 0)
+  if (pipe_cloexec(fds) != 0)
     throw std::system_error(errno, std::generic_category(), "pipe2");
   UniqueFd rd(fds[0]), wr(fds[1]);
   EXPECT_EQ(::write(wr.get(), content.data(), content.size()),
@@ -61,7 +62,7 @@ bool is_open(int fd) { return ::fcntl(fd, F_GETFD) != -1; }
 size_t open_fd_count()
 {
   size_t n = 0;
-  for ([[maybe_unused]] auto& e : std::filesystem::directory_iterator("/proc/self/fd"))
+  for ([[maybe_unused]] auto& e : std::filesystem::directory_iterator("/dev/fd"))
     ++n;
   return n;
 }

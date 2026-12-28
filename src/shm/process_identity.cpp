@@ -17,6 +17,7 @@
 #endif
 
 #if defined(__APPLE__)
+# include <sys/proc.h>
 # include <sys/sysctl.h>
 # include <sys/types.h>
 #endif
@@ -81,6 +82,8 @@ uint64_t read_start_token(uint32_t pid) noexcept
 
   if (::sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len == 0)
     return 0;
+  if (kp.kp_proc.p_stat == SZOMB)
+    return 0; // Exited, only not yet reaped by its parent.
 
   return static_cast<uint64_t>(kp.kp_proc.p_starttime.tv_sec) * 1000000ull +
          static_cast<uint64_t>(kp.kp_proc.p_starttime.tv_usec);

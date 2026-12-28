@@ -21,6 +21,7 @@
 #if defined(NPRPC_HTTP_ENABLED) || defined(NPRPC_HTTP3_ENABLED)
 #include <nprpc/impl/http_page_cache.hpp>
 #endif
+#include "atomic_shared_ptr.hpp"
 #include "logging.hpp"
 #include <nprpc_nameserver.hpp>
 
@@ -76,7 +77,7 @@ namespace nprpc::impl {
 namespace {
 // Published by build_server_ssl_context() / reload_server_ssl_context(),
 // read once per accepted connection by the HTTP listener.
-std::atomic<std::shared_ptr<net::ssl::context>> g_ssl_context_server;
+AtomicSharedPtr<net::ssl::context> g_ssl_context_server;
 } // namespace
 
 net::ssl::context ssl_context_client{net::ssl::context::tlsv13_client};

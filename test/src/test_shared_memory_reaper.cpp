@@ -41,9 +41,9 @@ std::string unique_channel(const char* tag)
 
 bool segment_exists(const std::string& shm_name)
 {
-  // shm_name carries the leading slash every ring name has; on Linux the
-  // file itself is that name under /dev/shm.
-  return std::filesystem::exists("/dev/shm" + shm_name);
+  // shm_name carries the leading slash every ring name has; the
+  // file itself is that name under shm_dir().
+  return std::filesystem::exists(shm_dir() + shm_name);
 }
 
 // Create a ring in a child process that then dies without unwinding, which
@@ -96,6 +96,9 @@ TEST(SharedMemoryReaper, LeavesARingOwnedFromAnotherPidNamespace)
 {
   const std::string name = "/nprpc_" + unique_channel("foreignns") + "_s2c";
 
+#if !defined(__linux__)
+  GTEST_SKIP() << "pid namespaces are Linux only";
+#endif
   const uint64_t own_ns = current_process_identity().pid_ns;
   ASSERT_NE(own_ns, 0u) << "no /proc/self/ns/pid to compare against";
 

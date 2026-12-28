@@ -4,8 +4,10 @@
 #include <algorithm>
 
 #include <cassert>
+#include <cerrno>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -634,6 +636,25 @@ class Parser : public IParser
     return true;
   }
 
+  template <typename T>
+  static std::from_chars_result parse_float(const std::string& str, T& value)
+  {
+#if defined(__APPLE__)
+    // libc++ has std::from_chars for floating point only from macOS 26.
+    char* end = nullptr;
+    errno = 0;
+    if constexpr (std::is_same_v<T, float>)
+      value = std::strtof(str.c_str(), &end);
+    else
+      value = std::strtod(str.c_str(), &end);
+    if (end == str.c_str())
+      return {end, std::errc::invalid_argument};
+    return {end, errno == ERANGE ? std::errc::result_out_of_range : std::errc{}};
+#else
+    return std::from_chars(str.data(), str.data() + str.size(), value);
+#endif
+  }
+
   AstNumber parse_number(const Token& tok)
   {
     const auto& str = tok.name;
@@ -652,16 +673,14 @@ class Parser : public IParser
       return AstNumber{i64, NumberFormat::Hex};
     } else if (str.find('.') != std::string::npos) {
       if (str.back() == 'f') {
-        auto result =
-            std::from_chars(str.data(), str.data() + str.size(), flt32);
+        auto result = parse_float(str, flt32);
         if (result.ec != std::errc()) {
           throw_error("Float32 number.std::from_chars returned: " +
                       std::make_error_code(result.ec).message());
         }
         return AstNumber{flt32, NumberFormat::Decimal};
       } else {
-        auto result =
-            std::from_chars(str.data(), str.data() + str.size(), flt64);
+        auto result = parse_float(str, flt64);
         if (result.ec != std::errc()) {
           throw_error("Float64 number.std::from_chars returned: " +
                       std::make_error_code(result.ec).message());

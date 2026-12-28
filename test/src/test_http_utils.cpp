@@ -137,7 +137,7 @@ TEST(HttpUtils, ParsesImfFixdate)
   using namespace std::chrono;
   auto const t = nprpc::impl::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT");
   ASSERT_TRUE(t.has_value());
-  auto const sys = clock_cast<system_clock>(*t);
+  auto const sys = std::filesystem::file_time_type::clock::to_sys(*t);
   EXPECT_EQ(floor<seconds>(sys).time_since_epoch().count(), 784111777);
 }
 
@@ -146,7 +146,7 @@ TEST(HttpUtils, ParsesLeapDay)
   using namespace std::chrono;
   auto const t = nprpc::impl::parse_http_date("Thu, 29 Feb 2024 00:00:00 GMT");
   ASSERT_TRUE(t.has_value());
-  EXPECT_EQ(floor<seconds>(clock_cast<system_clock>(*t)).time_since_epoch().count(),
+  EXPECT_EQ(floor<seconds>(std::filesystem::file_time_type::clock::to_sys(*t)).time_since_epoch().count(),
             1709164800);
 }
 
@@ -167,7 +167,7 @@ TEST(HttpUtils, NotModifiedSinceComparesWholeSeconds)
   using nprpc::impl::not_modified_since;
   // Last-Modified drops the sub-second part; a client echoing it back must
   // still get a 304.
-  auto const mtime = clock_cast<std::filesystem::file_time_type::clock>(
+  auto const mtime = std::filesystem::file_time_type::clock::from_sys(
       sys_seconds{seconds{784111777}} + milliseconds{750});
   EXPECT_TRUE(not_modified_since(mtime, "Sun, 06 Nov 1994 08:49:37 GMT"));
   EXPECT_TRUE(not_modified_since(mtime, "Sun, 06 Nov 1994 08:49:38 GMT"));
@@ -306,7 +306,7 @@ TEST(HttpUtils, IfRangeComparesStronglyOrByExactDate)
 {
   using namespace std::chrono;
   using nprpc::impl::if_range_matches;
-  auto const mtime = clock_cast<std::filesystem::file_time_type::clock>(
+  auto const mtime = std::filesystem::file_time_type::clock::from_sys(
       sys_seconds{seconds{784111777}} + milliseconds{750});
   EXPECT_TRUE(if_range_matches("\"1a2b\"", "\"1a2b\"", mtime));
   EXPECT_TRUE(if_range_matches(" \"1a2b\" ", "\"1a2b\"", mtime));

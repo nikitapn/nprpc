@@ -23,9 +23,9 @@ static constexpr std::string_view quic_prefix = "quic://";
 /// id. One entry of `ObjectId::urls()`, parsed.
 class EndPoint
 {
-  EndPointType type_;
+  EndPointType type_{};
   std::string hostname_; // or ip address, or channel ID for shared memory
-  std::uint16_t port_;
+  std::uint16_t port_ = 0;
 
 public:
   /// The URL scheme for `type`, e.g. `tcp://`.
