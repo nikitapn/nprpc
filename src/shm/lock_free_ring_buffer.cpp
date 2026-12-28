@@ -380,10 +380,16 @@ bool LockFreeRingBuffer::claim_slot_and_payload(size_t size,
                                                 uint64_t& payload_off_out)
 {
   const uint64_t B = header_->buffer_size;
-  uint64_t old_cursor = header_->write_cursor.load(std::memory_order_relaxed);
+  // Acquire, here and when the CAS below fails, so that read_cursor is read
+  // after write_cursor.  The other way round (which ARM does with a relaxed
+  // load, and x86 never) pairs a new write position with an old read one.
+  // They can then be more than B apart, `used` wraps to something small, and
+  // the claim overwrites messages nobody has read.
+  uint64_t old_cursor = header_->write_cursor.load(std::memory_order_acquire);
   for (;;) {
-    // Consumer cursor snapshot.  It may be stale, but stale only
-    // under-reports free space, so the checks stay conservative.
+    // Consumer cursor snapshot.  It may be stale, but no older than the one
+    // the producer of old_cursor checked, so the two are never more than B
+    // apart and stale only under-reports free space.
     uint64_t rd = header_->read_cursor.load(std::memory_order_acquire);
 
     uint16_t in_flight =
@@ -404,7 +410,7 @@ bool LockFreeRingBuffer::claim_slot_and_payload(size_t size,
                     (w_pay + size) % B);
     if (header_->write_cursor.compare_exchange_weak(
             old_cursor, new_cursor,
-            std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            std::memory_order_acq_rel, std::memory_order_acquire)) {
       slot_out        = cursor_slot(old_cursor);
       payload_off_out = w_pay;
       return true;
