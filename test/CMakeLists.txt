@@ -176,6 +176,8 @@ target_link_libraries(test_lock_free_ring_buffer
     pthread
 )
 
+# They compile library sources, which include generated headers.
+add_dependencies(test_lock_free_ring_buffer nprpc_copy_headers)
 add_test(NAME LockFreeRingBuffer COMMAND test_lock_free_ring_buffer)
 
 # Test executable for variant / one-of feature (pure type tests, no nameserver needed)
@@ -311,6 +313,8 @@ target_link_libraries(test_shared_memory_reaper
     pthread
 )
 
+# They compile library sources, which include generated headers.
+add_dependencies(test_shared_memory_reaper nprpc_copy_headers)
 add_test(NAME SharedMemoryReaper COMMAND test_shared_memory_reaper)
 
 # Test executable for stream backpressure (full ring / credit exhaustion)
