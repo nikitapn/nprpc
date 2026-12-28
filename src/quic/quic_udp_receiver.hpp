@@ -200,9 +200,15 @@ private:
         std::memcpy(&info, CMSG_DATA(cm), sizeof(info));
         boost::asio::ip::address_v6::bytes_type bytes;
         std::memcpy(bytes.data(), &info.ipi6_addr, bytes.size());
-        // For IPv4-mapped senders use the accompanying IP_PKTINFO.
         const boost::asio::ip::address_v6 address(bytes);
-        if (!address.is_v4_mapped()) {
+        // For IPv4-mapped senders use the accompanying IP_PKTINFO, except on
+        // macOS, where there is none.
+        if (address.is_v4_mapped()) {
+#if defined(__APPLE__)
+          source.address = boost::asio::ip::make_address_v4(
+              boost::asio::ip::v4_mapped, address);
+#endif
+        } else {
           source.address = address;
           source.interface_index = static_cast<int>(info.ipi6_ifindex);
         }

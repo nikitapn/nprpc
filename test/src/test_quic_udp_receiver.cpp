@@ -4,6 +4,8 @@
 #include <boost/asio/io_context.hpp>
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -25,6 +27,16 @@ protected:
   {
     socket.send_to(boost::asio::buffer(bytes.begin(), bytes.size()), rx.local_endpoint());
   }
+
+  // Drains until `done`.  A datagram may arrive a moment after send() returns:
+  // macOS delivers them on another thread, even over loopback.
+  template<class Drain, class Done>
+  void drain_until(Drain drain, Done done)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+      if (drain() <= 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 };
 
 TEST_F(QuicUdpReceiverTest, UncoalescedPacketsPreserveSourceAndOrder)
@@ -45,7 +57,7 @@ TEST_F(QuicUdpReceiverTest, UncoalescedPacketsPreserveSourceAndOrder)
     EXPECT_EQ(packet.front(), next++);
     return true;
   };
-  while (receiver.drain(fd, receive) > 0) {}
+  drain_until([&] { return receiver.drain(fd, receive); }, [&] { return next >= 12; });
   EXPECT_EQ(next, 12);
   EXPECT_EQ(receiver.drain(fd, receive), 0);
 }
@@ -68,7 +80,7 @@ TEST_F(QuicUdpReceiverTest, SeparatesConnectionsPeersAndLongHeaders)
     if (next != 5) EXPECT_EQ(packets.front().back(), next);
     ++next;
   };
-  while (receiver.drain_grouped<2>(fd, deliver) > 0) {}
+  drain_until([&] { return receiver.drain_grouped<2>(fd, deliver); }, [&] { return next >= 7; });
   EXPECT_EQ(next, 7u);
 }
 
