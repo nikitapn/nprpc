@@ -64,8 +64,7 @@ so a browser holding cached JS breaks on the next server deploy.
   connections per origin).
 * [ ] Opt-in 0-RTT for idempotent requests on QUIC/HTTP/3, with replay
   protection; it is disabled outright today.
-* [ ] Decide on platforms: fix Windows (shared memory, see below) and macOS,
-  or document Linux-only.
+* [ ] Windows: fix shared memory (see below), or document it as unsupported.
 * [ ] Another client language, Python first, for scripting and tests against
   live services.
 

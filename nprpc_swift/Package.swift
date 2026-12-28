@@ -65,8 +65,16 @@ let buildPath: String? = {
 // MARK: - Target settings
 
 var cNprpcCxxSettings: [CXXSetting] = []
+#if os(macOS)
+// SwiftPM builds this package into libNPRPC.a, which on a case-insensitive disk
+// is also what -lnprpc finds.  The versioned name (libnprpc.1.dylib, from the
+// library's SOVERSION) cannot be mistaken for it.
+let cNprpcLibrary = "nprpc.1"
+#else
+let cNprpcLibrary = "nprpc"
+#endif
 var cNprpcLinkerSettings: [LinkerSetting] = [
-    .linkedLibrary("nprpc"),
+    .linkedLibrary(cNprpcLibrary),
 ]
 
 if let root = nprpcRoot, let buildPath {
@@ -78,6 +86,16 @@ if let root = nprpcRoot, let buildPath {
         // Docker-only vendored Boost; missing path is a no-op for the linker when empty.
         .unsafeFlags(["-I", (boostInstall as NSString).appendingPathComponent("include")]),
     ]
+    #if os(macOS)
+    // Homebrew's headers are not on Xcode's default search path.  Only Boost's
+    // own directory: the shared one would also bring in Homebrew's OpenSSL.
+    let boostPrefix = [env["BOOST_ROOT"], "/opt/homebrew/opt/boost", "/usr/local/opt/boost"]
+        .compactMap { $0 }
+        .first { FileManager.default.fileExists(atPath: $0 + "/include/boost") }
+    if let boostPrefix {
+        cNprpcCxxSettings.append(.unsafeFlags(["-I", boostPrefix + "/include"]))
+    }
+    #endif
     cNprpcLinkerSettings += [
         .unsafeFlags(["-L", buildPath]),
         .unsafeFlags(["-L", (boostInstall as NSString).appendingPathComponent("lib")]),
@@ -107,7 +125,7 @@ let mustacheDependency: Package.Dependency = {
 let package = Package(
     name: "NPRPC",
     platforms: [
-        .macOS(.v13),
+        .macOS("14.4"),
     ],
     products: [
         .library(
