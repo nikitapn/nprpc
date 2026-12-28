@@ -6,7 +6,7 @@ Swift bindings for [NPRPC](https://github.com/) using Swift 6+ C++ interoperabil
 
 - Swift 6.4.1+ (C++ interop)
 - **libnprpc** installed system-wide **or** a monorepo CMake build (developer mode)
-- Linux (primary) or macOS
+- Linux (primary) or macOS 14.4+
 - System Boost (same version/ABI as the libnprpc you link)
 
 ## Consumer install (GitHub / SPM-friendly)
@@ -18,6 +18,15 @@ cmake -S . -B .build_release -DCMAKE_BUILD_TYPE=Release -DNPRPC_BUILD_TESTS=OFF
 cmake --build .build_release -j$(nproc)
 sudo cmake --install .build_release
 sudo ldconfig
+```
+
+On macOS, skip `ldconfig` and tell Swift where Boost and the installed library
+are, as Xcode searches neither Homebrew's directories nor other prefixes:
+
+```bash
+swift build -Xcxx -I"$(brew --prefix boost)/include" \
+  -Xcxx -I/usr/local/include -Xswiftc -I/usr/local/include \
+  -Xlinker -L/usr/local/lib -Xlinker -rpath -Xlinker /usr/local/lib
 ```
 
 Headers land under the install prefix’s `include/` (e.g. `/usr/local/include`),

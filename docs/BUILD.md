@@ -2,14 +2,12 @@
 
 ## Prerequisites
 
-- **Linux.** The TCP transport is built on epoll and io_uring, so any build
-  with TCP enabled is Linux-only. On other platforms, configure with
-  `-DNPRPC_ENABLE_TCP=OFF`; that configuration is not tested.
+- **Linux, or macOS 14.4+.** See [macOS](#macos) for what is left out there.
 - **A C++23 compiler:** a recent GCC or Clang (GCC 14+; npidl uses
   deducing `this` and `std::expected`).
 - **CMake 3.15+**, and **pkg-config**.
 - **Boost** (headers; Boost.ProgramOptions for the tools).
-- **liburing**, when TCP is enabled.
+- **liburing**, on Linux when TCP is enabled.
 - **OpenSSL**, for HTTPS/WSS, native QUIC and HTTP/3. Native QUIC and HTTP/3
   require OpenSSL 3.5+ for the ngtcp2 OpenSSL backend. Alternatively, use
   `NPRPC_USE_BORINGSSL=ON` to build BoringSSL from the bundled submodule.
@@ -52,7 +50,7 @@ everything, including QUIC, HTTP/3, BoringSSL, tests and examples.
 
 | Option | Default | Effect |
 |---|---|---|
-| `NPRPC_ENABLE_TCP` | ON | Native TCP transport (Linux, needs liburing) |
+| `NPRPC_ENABLE_TCP` | ON | Native TCP transport (needs liburing on Linux) |
 | `NPRPC_ENABLE_HTTP` | ON | HTTP/1.1 server: static files, RPC over HTTP, WebSocket upgrades |
 | `NPRPC_ENABLE_WEBSOCKET` | ON | WebSocket transport (WS/WSS) |
 | `NPRPC_ENABLE_SSL` | ON | TLS for HTTPS and WSS. QUIC and HTTP/3 configure TLS separately. |
@@ -63,7 +61,7 @@ everything, including QUIC, HTTP/3, BoringSSL, tests and examples.
 | `NPRPC_BUILD_TOOLS` | ON* | `npidl`, `npnameserver`, and `npdoc` if libclang and md4c are found |
 | `NPRPC_BUILD_TESTS` | ON* | Test suite (needs TCP, HTTP, WebSocket and SSL all on) |
 | `NPRPC_BUILD_JS` | ON* | TypeScript package |
-| `NPRPC_BUILD_ROUTER` | ON* | `npquicrouter`, the SNI router for HTTP/3 sites |
+| `NPRPC_BUILD_ROUTER` | ON* | `npquicrouter`, the SNI router for HTTP/3 sites (OFF except on Linux) |
 | `NPRPC_BUILD_EXAMPLES` | OFF | Examples, including the Docker-built Swift live-blog server |
 | `NPRPC_BUILD_DEV_DOCKER` | OFF | The `nprpc-dev:latest` image; see [DOCKER_DEV_IMAGE.md](DOCKER_DEV_IMAGE.md) |
 | `NPRPC_INSTALL` | ON* | Install targets |
@@ -83,6 +81,43 @@ cmake -S . -B build \
 Each enabled transport defines `NPRPC_ENABLE_<NAME>` for code that uses the
 library, so you can compile features conditionally. Asking `RpcBuilder` for a
 transport that was compiled out throws from `build()`.
+
+### macOS
+
+Every transport works with Apple's clang and libc++:
+
+```bash
+brew install boost cmake ninja pkgconf openssl@3 googletest
+bash certs/create.sh --if-stale   # certificate for the tests
+cmake -G Ninja -S . -B .build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DNPRPC_BUILD_JS=OFF -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+  -DNPRPC_ENABLE_QUIC=ON -DNPRPC_ENABLE_HTTP3=ON
+cmake --build .build
+ctest --test-dir .build/test --output-on-failure
+```
+
+- The deployment target defaults to 14.4, the first release with the
+  cross-process wait that shared memory uses. Homebrew builds its libraries for
+  the macOS you run, so the linker warns about them; binaries meant for older
+  releases need dependencies built for those.
+- TCP always uses Boost.Asio: `with_epoll()` and `with_uring()` log a warning
+  and are otherwise ignored.
+- QUIC and HTTP/3 send and receive one packet per system call, as there is no
+  UDP segmentation offload, and QUIC does not probe for larger packets. HTTP/3
+  always runs one worker, whatever `http3_workers()` says: `SO_REUSEPORT` does
+  not spread connections over sockets there.
+- The QUIC TLS, QUIC limits and HTTP/3 client tests need Python with `aioquic`
+  (`pip install aioquic`), and are skipped without it. Pass
+  `-DPython3_EXECUTABLE=` to use one from a virtual environment.
+- `npquicrouter` is Linux only.
+
+The Swift package builds with Xcode's Swift against the same build tree. Its
+tests need QUIC and HTTP/3 enabled:
+
+```bash
+BUILD_DIR=.build nprpc_swift/gen_stubs.sh
+cd nprpc_swift && NPRPC_BUILD_DIR=.build swift test
+```
 
 ### QUIC and HTTP/3
 

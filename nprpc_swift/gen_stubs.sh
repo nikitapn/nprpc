@@ -15,6 +15,12 @@ if [[ ! -x "$NPIDL" ]]; then
   NPIDL="$BUILD_DIR/npidl/npidl"
 fi
 
+# Not in git, so missing from a fresh checkout; npidl does not create them.
+mkdir -p nprpc_swift/Sources/NPRPC/Generated \
+  nprpc_swift/Tests/NPRPCTests/Generated \
+  nprpc_swift/Sources/NPRPCBenchmark/Generated \
+  nprpc_monitor/Sources/MonitorAPI
+
 "$NPIDL" --swift \
   idl/nprpc_base.npidl \
   idl/nprpc_nameserver.npidl \

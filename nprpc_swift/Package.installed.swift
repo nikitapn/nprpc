@@ -12,7 +12,7 @@ import PackageDescription
 let package = Package(
     name: "NPRPC",
     platforms: [
-        .macOS(.v13)
+        .macOS("14.4")
     ],
     products: [
         .library(
