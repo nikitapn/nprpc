@@ -178,7 +178,160 @@ void PeerWatch::unwatch(uint64_t token)
 
 } // namespace nprpc::impl
 
-#else // !__linux__
+#elif defined(__APPLE__)
+
+#include <cerrno>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <sys/event.h>
+
+#include "../logging.hpp"
+
+namespace nprpc::impl {
+
+namespace {
+
+// The same as the Linux watcher, on a kqueue.  A kqueue holds one event per
+// pid, so watches of the same process share it.
+class Watcher
+{
+public:
+  // Leaked on purpose, as on Linux.
+  static Watcher& instance()
+  {
+    static Watcher* w = new Watcher();
+    return *w;
+  }
+
+  bool ok() const noexcept { return kq_ >= 0; }
+
+  uint64_t add(pid_t pid, std::function<void()> on_exit)
+  {
+    std::lock_guard lock(mutex_);
+    auto& entries = by_pid_[pid];
+    if (entries.empty() && !change(pid, EV_ADD | EV_ONESHOT)) {
+      by_pid_.erase(pid);
+      return 0;
+    }
+    const uint64_t token = ++next_;
+    entries.emplace_back(token, std::move(on_exit));
+    pid_of_.emplace(token, pid);
+    return token;
+  }
+
+  void remove(uint64_t token)
+  {
+    std::lock_guard lock(mutex_);
+    auto it = pid_of_.find(token);
+    if (it == pid_of_.end())
+      return; // already fired
+    const pid_t pid = it->second;
+    pid_of_.erase(it);
+    auto& entries = by_pid_[pid];
+    std::erase_if(entries, [token](const auto& e) { return e.first == token; });
+    if (entries.empty()) {
+      by_pid_.erase(pid);
+      change(pid, EV_DELETE);
+    }
+  }
+
+private:
+  using Entry = std::pair<uint64_t, std::function<void()>>;
+
+  Watcher()
+  {
+    kq_ = ::kqueue();
+    if (kq_ < 0) {
+      NPRPC_LOG_WARN("PeerWatch: kqueue failed ({}); peers will be polled",
+                     std::strerror(errno));
+      return;
+    }
+    std::thread([this] { run(); }).detach();
+  }
+
+  bool change(pid_t pid, uint16_t flags)
+  {
+    struct kevent ev;
+    EV_SET(&ev, pid, EVFILT_PROC, flags, NOTE_EXIT, 0, nullptr);
+    return ::kevent(kq_, &ev, 1, nullptr, 0, nullptr) == 0;
+  }
+
+  void run()
+  {
+    struct kevent events[16];
+    for (;;) {
+      const int n = ::kevent(kq_, nullptr, 0, events, 16, nullptr);
+      if (n < 0) {
+        if (errno == EINTR)
+          continue;
+        NPRPC_LOG_ERROR("PeerWatch: kevent failed: {}", std::strerror(errno));
+        return;
+      }
+      for (int i = 0; i < n; ++i)
+        fire(static_cast<pid_t>(events[i].ident));
+    }
+  }
+
+  // Under the lock, so that remove() returning means the callback is not
+  // running: the channel it wakes is about to unmap the ring it would touch.
+  void fire(pid_t pid)
+  {
+    std::lock_guard lock(mutex_);
+    auto node = by_pid_.extract(pid);
+    if (node.empty())
+      return;
+    for (auto& [token, on_exit] : node.mapped()) {
+      pid_of_.erase(token);
+      if (on_exit)
+        on_exit();
+    }
+  }
+
+  int kq_ = -1;
+  std::mutex mutex_;
+  uint64_t next_ = 0;
+  std::unordered_map<pid_t, std::vector<Entry>> by_pid_;
+  std::unordered_map<uint64_t, pid_t> pid_of_;
+};
+
+} // namespace
+
+uint64_t PeerWatch::watch(const ProcessIdentity& id,
+                          std::function<void()> on_exit)
+{
+  if (!id.valid())
+    return 0;
+
+  Watcher& w = Watcher::instance();
+  if (!w.ok())
+    return 0;
+
+  // Fails if the process is already gone; the caller's first poll finds that.
+  const uint64_t token =
+      w.add(static_cast<pid_t>(id.pid), std::move(on_exit));
+  // The pid may have been recycled since the peer named itself.  Checked after
+  // the add so that an exit between the two cannot slip past both.
+  if (token != 0 && !process_alive(id)) {
+    w.remove(token);
+    return 0;
+  }
+  return token;
+}
+
+void PeerWatch::unwatch(uint64_t token)
+{
+  if (token != 0)
+    Watcher::instance().remove(token);
+}
+
+} // namespace nprpc::impl
+
+#else // no way to watch a process
 
 namespace nprpc::impl {
 

@@ -201,7 +201,7 @@ void SharedMemoryChannel::need_ticks()
 
 std::chrono::milliseconds SharedMemoryChannel::idle_timeout() const
 {
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
   if (ticks_wanted_.load(std::memory_order_seq_cst))
     return kPollInterval;
   // A peer nobody is told about has to be asked about.

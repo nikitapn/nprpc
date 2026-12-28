@@ -120,6 +120,9 @@ private:
   UniqueFd fd_listen_socket_;
   std::string fd_socket_path_;
   std::unique_ptr<std::thread> fd_accept_thread_;
+#if defined(__APPLE__)
+  UniqueFd fd_wake_read_, fd_wake_write_; // closing the write end stops it
+#endif
   // Channels accepted but not yet joined by their side channel.
   std::mutex fd_links_mut_;
   std::unordered_map<std::string, std::weak_ptr<ShmFdLink>> fd_links_;

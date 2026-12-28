@@ -5,7 +5,7 @@ socket, a `memfd`, a DMA-BUF holding a video frame. Declare the parameter or
 result as `fd`, and the receiver gets its own descriptor for the same open
 file, the way `SCM_RIGHTS` on a Unix socket would give it one.
 
-Only the shared-memory transport can do this, and only on Linux. Bytes can be
+Only the shared-memory transport can do this, and only on Linux and macOS. Bytes can be
 copied between processes, but an open file can only be handed over by the
 kernel.
 
@@ -118,7 +118,9 @@ field holds an index into the descriptors attached to it. The descriptors go
 over a Unix socket that each shared-memory listener opens next to its rings:
 `/dev/shm/nprpc_<listener>_fd`. The socket has the same permissions as the
 listener's accept ring. Each connection binds itself to a channel while it is
-being set up, and calls without descriptors never touch the socket.
+being set up, and calls without descriptors never touch the socket. On macOS
+the rings and the socket are in the user's cache directory instead
+(`getconf DARWIN_USER_CACHE_DIR`), so only that user's processes reach them.
 
 Because it lives next to the rings, the socket reaches any process that can
 reach them. That includes a container that mounts the same directory as its

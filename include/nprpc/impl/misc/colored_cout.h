@@ -60,14 +60,14 @@ enum color {
   white =
       FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED | FOREGROUND_INTENSITY
 };
-#elif __unix__
+#else
 enum color { reset, red, green, yellow, blue, magenta, cyan, white };
 #endif
 
 namespace internal {
 #ifdef _WIN32
 static WORD old_color_attrs = -1;
-#elif __unix__
+#else
 static const char* GetAnsiColorCode(const color& clr)
 {
   switch (clr) {
@@ -112,7 +112,7 @@ type& operator<<(type& _Ostr, const nprpc::clr::color& color)
     // Restores the text color.
     SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE),
                             nprpc::clr::internal::old_color_attrs);
-#elif __unix__
+#else
     _Ostr << "\033[m"; // Resets the terminal to default
 #endif
   } else {
@@ -120,7 +120,7 @@ type& operator<<(type& _Ostr, const nprpc::clr::color& color)
     _Ostr.flush();
     SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE),
                             static_cast<WORD>(color));
-#elif __unix__
+#else
     _Ostr << "\033[0;3" << nprpc::clr::internal::GetAnsiColorCode(color) << "m";
 #endif
   }

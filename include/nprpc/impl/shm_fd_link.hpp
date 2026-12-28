@@ -36,10 +36,11 @@ namespace nprpc::impl {
  * turns up.
  *
  * The socket is a SOCK_SEQPACKET, so one record is one sendmsg with its
- * descriptors attached, and nothing needs framing.
+ * descriptors attached, and nothing needs framing.  macOS has none for Unix
+ * sockets and uses a stream of fixed-size records.
  *
- * Linux only, where the socket lives next to the rings in /dev/shm and so
- * reaches every process (or container) that can open them.  Elsewhere no
+ * Linux and macOS only, where the socket lives next to the rings (shm_dir())
+ * and so reaches every process (or container) that can open them.  Elsewhere no
  * link is ever established and fd calls are refused.
  */
 class NPRPC_API ShmFdLink
@@ -96,6 +97,13 @@ private:
                       std::vector<UniqueFd>& fds,
                       std::chrono::milliseconds timeout);
 };
+
+/// A close-on-exec socket of the kind both ends of a side channel use.
+UniqueFd shm_fd_socket();
+#if defined(__APPLE__)
+/// Makes an accepted connection close-on-exec and free of SIGPIPE.
+void shm_fd_configure(int fd);
+#endif
 
 /**
  * @brief First record on a side-channel connection: which channel it is for.

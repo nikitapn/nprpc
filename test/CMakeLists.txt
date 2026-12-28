@@ -172,8 +172,8 @@ target_link_libraries(test_lock_free_ring_buffer
   PRIVATE
     Boost::headers
     GTest::gtest
-    rt
-    pthread
+    Threads::Threads
+    $<$<PLATFORM_ID:Linux>:rt>   # shm_open
 )
 
 # They compile library sources, which include generated headers.
@@ -309,8 +309,8 @@ target_link_libraries(test_shared_memory_reaper
   PRIVATE
     Boost::headers
     GTest::gtest_main
-    rt
-    pthread
+    Threads::Threads
+    $<$<PLATFORM_ID:Linux>:rt>   # shm_open
 )
 
 # They compile library sources, which include generated headers.

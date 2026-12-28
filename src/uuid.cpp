@@ -124,8 +124,11 @@ struct SharedUUID::Impl {
       }
     }
 
-    // Set the size
-    if (ftruncate(shm_fd, sizeof(Data)) == -1) {
+    // Set the size, unless it has one: macOS lets it be set only once.
+    struct stat st {};
+    if (fstat(shm_fd, &st) == -1 ||
+        (st.st_size < static_cast<off_t>(sizeof(Data)) &&
+         ftruncate(shm_fd, sizeof(Data)) == -1)) {
       sem_post(sem);
       sem_close(sem);
       close(shm_fd);

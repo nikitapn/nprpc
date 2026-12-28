@@ -8,6 +8,8 @@
 #if defined(__linux__)
 #include <linux/futex.h>
 #include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <os/os_sync_wait_on_address.h>
 #endif
 #include <unistd.h>
 
@@ -64,9 +66,10 @@ static size_t header_ring_bytes()
 // inside a try_ function.
 static constexpr int kCommitSpinYields = 1024;
 
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
 // A futex on the header's wake_seq.  Not FUTEX_PRIVATE: the word lives in
-// shared memory and the waiter and the waker are different processes.
+// shared memory and the waiter and the waker are different processes.  The
+// _SHARED flags say the same on macOS.
 static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) &&
                   std::atomic<uint32_t>::is_always_lock_free,
               "futex needs a plain 32-bit word");
@@ -76,20 +79,72 @@ static void futex_wait(std::atomic<uint32_t>* word, uint32_t expected,
 {
   // Negative is kWaitForever: no timespec, and the kernel waits for a wake.
   const auto ms = timeout.count();
+#if defined(__APPLE__)
+  // As below, any error means "go and look".
+  if (ms < 0)
+    ::os_sync_wait_on_address(word, expected, sizeof(uint32_t),
+                              OS_SYNC_WAIT_ON_ADDRESS_SHARED);
+  else if (ms > 0) // 0 is an invalid timeout here
+    ::os_sync_wait_on_address_with_timeout(
+        word, expected, sizeof(uint32_t), OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+        OS_CLOCK_MACH_ABSOLUTE_TIME, static_cast<uint64_t>(ms) * 1'000'000);
+#else
   timespec ts{static_cast<time_t>(ms / 1000),
               static_cast<long>((ms % 1000) * 1'000'000)};
   // EAGAIN (the word already moved), EINTR and ETIMEDOUT all mean "go and
   // look": the caller rechecks the ring either way.
   ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(word), FUTEX_WAIT,
             expected, ms < 0 ? nullptr : &ts, nullptr, 0);
+#endif
 }
 
 static void futex_wake_all(std::atomic<uint32_t>* word)
 {
+#if defined(__APPLE__)
+  // Fails with ENOENT when nobody is waiting, which is fine.
+  ::os_sync_wake_by_address_all(word, sizeof(uint32_t),
+                                OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+#else
   ::syscall(SYS_futex, reinterpret_cast<uint32_t*>(word), FUTEX_WAKE,
             INT32_MAX, nullptr, nullptr, 0);
+#endif
 }
 #endif
+
+// `name` with the leading slash every segment name has.
+static std::string slashed(const std::string& name)
+{
+  return name.empty() || name[0] != '/' ? "/" + name : name;
+}
+
+// What Boost.Interprocess calls the segment, and how to open and remove the
+// object behind it.
+static std::string managed_name(const std::string& name)
+{
+#if defined(__APPLE__)
+  return shm_dir() + slashed(name);
+#else
+  return name;
+#endif
+}
+
+static int open_segment(const std::string& name, int flags)
+{
+#if defined(__APPLE__)
+  return ::open(managed_name(name).c_str(), flags | O_CLOEXEC);
+#else
+  return shm_open(slashed(name).c_str(), flags | O_CLOEXEC, 0600);
+#endif
+}
+
+static bool remove_segment(const std::string& name)
+{
+#if defined(__APPLE__)
+  return ::unlink(managed_name(name).c_str()) == 0;
+#else
+  return boost::interprocess::shared_memory_object::remove(name.c_str());
+#endif
+}
 
 static ShmSegmentId segment_id_of_fd(int fd)
 {
@@ -188,8 +243,8 @@ LockFreeRingBuffer::create(const std::string& name, size_t buffer_size, size_t m
     // mirror, and MAP_SHARED stores past EOF are undefined.
     size_t total_size  = page_size + hdr_ring_sz + ring_window;
 
-    boost::interprocess::managed_shared_memory shm(
-        boost::interprocess::create_only, name.c_str(), total_size);
+    ManagedShm shm(boost::interprocess::create_only,
+                   managed_name(name).c_str(), total_size);
 
     auto* header = shm.construct<RingBufferHeader>("header")(
         buffer_size, static_cast<uint32_t>(max_message_size));
@@ -203,13 +258,9 @@ LockFreeRingBuffer::create(const std::string& name, size_t buffer_size, size_t m
         throw std::runtime_error("RingBufferHeader doesn't fit in first page");
     }
 
-    std::string posix_name = name;
-    if (posix_name.empty() || posix_name[0] != '/')
-      posix_name.insert(posix_name.begin(), '/');
-
-    int fd = shm_open(posix_name.c_str(), O_RDWR | O_CLOEXEC, 0600);
+    int fd = open_segment(name, O_RDWR);
     if (fd == -1)
-      throw std::runtime_error(std::string("shm_open: ") + strerror(errno));
+      throw std::runtime_error(std::string("open segment: ") + strerror(errno));
 
     SlotHeader* slot_headers   = nullptr;
     uint8_t*    payload_region = nullptr;
@@ -246,8 +297,7 @@ LockFreeRingBuffer::peek_owner(const std::string& name)
     // open_only maps the segment but touches none of the payload, and the
     // mapping goes away with `shm` at the end of this scope.  No mirror
     // windows, no slot header mapping: the header is all a sweep reads.
-    boost::interprocess::managed_shared_memory shm(
-        boost::interprocess::open_only, name.c_str());
+    ManagedShm shm(boost::interprocess::open_only, managed_name(name).c_str());
 
     auto result = shm.find<RingBufferHeader>("header");
     if (result.first == nullptr)
@@ -265,8 +315,7 @@ std::unique_ptr<LockFreeRingBuffer>
 LockFreeRingBuffer::open(const std::string& name)
 {
   try {
-    boost::interprocess::managed_shared_memory shm(
-        boost::interprocess::open_only, name.c_str());
+    ManagedShm shm(boost::interprocess::open_only, managed_name(name).c_str());
 
     auto result = shm.find<RingBufferHeader>("header");
     if (result.first == nullptr)
@@ -277,13 +326,9 @@ LockFreeRingBuffer::open(const std::string& name)
     size_t hdr_ring_sz = header_ring_bytes();
     size_t ring_window = round_up_page(header->buffer_size);
 
-    std::string posix_name = name;
-    if (posix_name.empty() || posix_name[0] != '/')
-      posix_name.insert(posix_name.begin(), '/');
-
-    int fd = shm_open(posix_name.c_str(), O_RDWR | O_CLOEXEC, 0600);
+    int fd = open_segment(name, O_RDWR);
     if (fd == -1)
-      throw std::runtime_error(std::string("shm_open: ") + strerror(errno));
+      throw std::runtime_error(std::string("open segment: ") + strerror(errno));
 
     SlotHeader* slot_headers   = nullptr;
     uint8_t*    payload_region = nullptr;
@@ -312,10 +357,7 @@ LockFreeRingBuffer::open(const std::string& name)
 std::optional<ShmSegmentId>
 LockFreeRingBuffer::segment_id_of(const std::string& name)
 {
-  std::string posix_name = name;
-  if (posix_name.empty() || posix_name[0] != '/')
-    posix_name.insert(posix_name.begin(), '/');
-  const int fd = shm_open(posix_name.c_str(), O_RDONLY | O_CLOEXEC, 0);
+  const int fd = open_segment(name, O_RDONLY);
   if (fd == -1)
     return std::nullopt;
   const ShmSegmentId id = segment_id_of_fd(fd);
@@ -325,13 +367,13 @@ LockFreeRingBuffer::segment_id_of(const std::string& name)
 
 void LockFreeRingBuffer::remove(const std::string& name)
 {
-  boost::interprocess::shared_memory_object::remove(name.c_str());
+  remove_segment(name);
   NPRPC_LOG_INFO("Removed ring buffer '{}'", name);
 }
 
 LockFreeRingBuffer::LockFreeRingBuffer(
     const std::string& name,
-    boost::interprocess::managed_shared_memory&& shm,
+    ManagedShm&& shm,
     RingBufferHeader* header,
     SlotHeader*       slot_headers,
     uint8_t*          payload_region,
@@ -360,7 +402,7 @@ LockFreeRingBuffer::~LockFreeRingBuffer()
     munmap(mirror_base_, 2 * ring_window_);
 
   if (is_creator_) {
-    auto ok = boost::interprocess::shared_memory_object::remove(name_.c_str());
+    auto ok = remove_segment(name_);
     if (!ok)
       NPRPC_LOG_WARN("Failed to remove shared memory for ring buffer '{}'", name_);
     else
@@ -782,7 +824,7 @@ void LockFreeRingBuffer::wait_for_readable(std::chrono::milliseconds timeout,
 
 void LockFreeRingBuffer::wake_readers()
 {
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
   header_->wake_seq.fetch_add(1, std::memory_order_seq_cst);
   futex_wake_all(&header_->wake_seq);
 #else
@@ -792,7 +834,7 @@ void LockFreeRingBuffer::wake_readers()
 #endif
 }
 
-// Why no wake-up is lost, on Linux.  The producer publishes (commit), bumps
+// Why no wake-up is lost, with a futex.  The producer publishes (commit), bumps
 // wake_seq, then reads waiting_readers; the reader bumps waiting_readers,
 // reads wake_seq, rechecks is_empty() and only then waits for wake_seq to move
 // off the value it read.  All four are seq_cst, so in their single total
@@ -803,7 +845,7 @@ void LockFreeRingBuffer::wake_readers()
 // FUTEX_WAIT itself returns at once if wake_seq moved in between.
 void LockFreeRingBuffer::notify_reader()
 {
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
   header_->wake_seq.fetch_add(1, std::memory_order_seq_cst);
   if (header_->waiting_readers.load(std::memory_order_seq_cst) > 0)
     futex_wake_all(&header_->wake_seq);
@@ -825,7 +867,7 @@ void LockFreeRingBuffer::sleep_until_notified(std::chrono::milliseconds timeout)
 void LockFreeRingBuffer::sleep_until_notified(std::chrono::milliseconds timeout,
                                               [[maybe_unused]] uint32_t seen)
 {
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
   if (is_empty())
     futex_wait(&header_->wake_seq, seen, timeout);
 #else

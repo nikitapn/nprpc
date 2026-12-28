@@ -1,5 +1,6 @@
 #include "nprpc_base_ext.hpp"
 #include <fcntl.h>
+#include <thread>
 using namespace std::string_literals;
 using namespace std::string_view_literals;
 
@@ -152,7 +153,9 @@ public:
                 .with_http(22223)
                     .max_request_body_size(10'000)
                     .max_websocket_message_size(24 * 1024 * 1024)
+#ifdef NPRPC_HTTP3_ENABLED
                     .max_webtransport_message_size(24 * 1024 * 1024)
+#endif
                     .max_http_rpc_requests_per_ip_per_second(64, 64)
                     .root_dir(NPRPC_SOURCE_DIR "/test/http")
                     .allow_origins({"https://localhost:24443"})

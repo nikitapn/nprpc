@@ -19,13 +19,13 @@
 #pragma once
 
 #include <nprpc/export.hpp>
+#include <nprpc/move_only_function.hpp>
 
 #include <atomic>
 #include <coroutine>
 #include <exception>
 #include <memory>
 #include <type_traits>
-#include <functional>
 #include <semaphore>
 #include <stdexcept>
 #include <utility>
@@ -185,7 +185,7 @@ struct TaskPromiseBase {
   // two comes second has to find out from this.
   std::atomic<void*>      waiter{nullptr};
   std::binary_semaphore   ready{0};      // released at end for a blocked get()
-  std::move_only_function<void(std::exception_ptr)> completion_handler;
+  nprpc::move_only_function<void(std::exception_ptr)> completion_handler;
 
   // Called by final_suspend's awaiter after the coroutine body finishes.
   // Nothing may touch this promise after the waiter hears: it's free to destroy
@@ -302,7 +302,7 @@ public:
 
   /// Calls `handler` when the task finishes, with its exception or null.
   /// For fire-and-forget tasks that still need to report failure.
-  void set_completion_handler(std::move_only_function<void(std::exception_ptr)> handler) {
+  void set_completion_handler(nprpc::move_only_function<void(std::exception_ptr)> handler) {
     if (!handle_)
       return;
     handle_.promise().completion_handler = std::move(handler);

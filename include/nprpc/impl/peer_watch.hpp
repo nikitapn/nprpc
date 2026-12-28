@@ -21,7 +21,8 @@ namespace nprpc::impl {
  *
  * Linux can say it instead: a pidfd becomes readable when its process exits.
  * One thread for the whole process holds them all in an epoll set and sleeps
- * until one fires, so a quiet connection costs nothing at all.
+ * until one fires, so a quiet connection costs nothing at all.  macOS does the
+ * same with a kqueue.
  *
  * Elsewhere, on a kernel before 5.3, or for a peer in another pid namespace
  * (whose pid means nothing here), watch() returns 0 and the caller goes on

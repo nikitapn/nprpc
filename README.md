@@ -386,7 +386,7 @@ segment of its own than paid for on every connection, idle ones included.
 The server removes a client's rings when the channel closes, which covers
 every orderly ending and none of the others: killed, crashed, or `exit()`
 without unwinding, it runs no destructor and its rings stay in `/dev/shm`
-holding real memory until the machine reboots. A day of restarts during
+(on macOS, the user's cache directory) until the machine reboots or longer. A day of restarts during
 development is measured in gigabytes.
 
 Nothing in the dying process can fix that, so the next server to start does
@@ -416,7 +416,7 @@ nprpc::UniqueFd frame = frames->Acquire(7);         // ours now, closed with `fr
 The servant receives an `nprpc::UniqueFd` it owns, and returns one. The
 descriptors travel over a Unix socket next to the rings in `/dev/shm`, so they
 cross into containers wherever the rings do. Over any other transport the
-call throws before it is sent. Linux only. See
+call throws before it is sent. Linux and macOS only. See
 [docs/FILE_DESCRIPTORS.md](docs/FILE_DESCRIPTORS.md).
 
 ### Session-Scoped Activation

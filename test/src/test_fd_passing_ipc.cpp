@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include "common/pipe_cloexec.hpp"
 #include <nprpc/impl/nprpc_impl.hpp>
 #include <nprpc_test.hpp>
 
@@ -41,7 +42,7 @@ std::string read_all(int fd)
 UniqueFd make_pipe(std::string_view content)
 {
   int fds[2];
-  if (::pipe2(fds, O_CLOEXEC) != 0)
+  if (pipe_cloexec(fds) != 0)
     throw std::system_error(errno, std::generic_category(), "pipe2");
   UniqueFd rd(fds[0]), wr(fds[1]);
   if (::write(wr.get(), content.data(), content.size()) !=
@@ -141,8 +142,8 @@ nprpc::Rpc* make_rpc()
 TEST(FdPassingIpc, AcrossProcesses)
 {
   int ior_pipe[2], done_pipe[2];
-  ASSERT_EQ(::pipe2(ior_pipe, O_CLOEXEC), 0);
-  ASSERT_EQ(::pipe2(done_pipe, O_CLOEXEC), 0);
+  ASSERT_EQ(pipe_cloexec(ior_pipe), 0);
+  ASSERT_EQ(pipe_cloexec(done_pipe), 0);
 
   const pid_t child = ::fork();
   ASSERT_GE(child, 0);
