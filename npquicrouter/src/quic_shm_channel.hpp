@@ -210,7 +210,8 @@ public:
 
   void stop()
   {
-    running_.store(false, std::memory_order_release);
+    running_.store(false, std::memory_order_seq_cst);
+    ring_->wake_readers();  // loop() sleeps with no timeout.
     if (thread_.joinable()) thread_.join();
   }
 
@@ -224,12 +225,18 @@ public:
 private:
   void loop()
   {
-    while (running_.load(std::memory_order_acquire)) {
+    using nprpc::impl::LockFreeRingBuffer;
+    for (;;) {
+      // Before the running_ check, so that stop()'s wake is never missed.
+      const uint32_t token = ring_->wake_token();
+      if (!running_.load(std::memory_order_seq_cst)) break;
+
       auto view = ring_->try_read_view();
       if (!view) {
-        // Spin briefly then sleep via condvar; zero cost for the producer
-        // (no mutex/syscall) unless we actually go to sleep.
-        ring_->wait_for_readable(std::chrono::milliseconds(10));
+        // Sleep until a frame arrives or stop() wakes us.  A short timeout
+        // here is not free: every wait starts with a burst of yields, and at
+        // 10 ms that kept an idle router at several percent CPU per channel.
+        ring_->wait_for_readable(LockFreeRingBuffer::kWaitForever, token);
         continue;
       }
 

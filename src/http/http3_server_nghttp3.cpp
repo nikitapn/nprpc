@@ -5769,7 +5769,11 @@ public:
   {
     // Stop ingress reader before shutting down workers so no new packets
     // are posted after workers' connections_ are cleared.
-    if (shm_running_.exchange(false, std::memory_order_acq_rel)) {
+    if (shm_running_.exchange(false, std::memory_order_seq_cst)) {
+      {
+        std::lock_guard lock(ingress_ring_mutex_);
+        if (ingress_ring_) ingress_ring_->wake_readers();
+      }
       if (shm_thread_.joinable()) shm_thread_.join();
     }
     ingress_ring_.reset();
@@ -5895,8 +5899,11 @@ private:
   // Single SHM thread (shm_loop).  Reads the c2s ring, parses the DCID and
   // dispatches each packet to the correct worker's ioc_, so handle_packet()
   // always runs on the thread that owns the Http3Connection.  ingress_ring_
-  // is touched by this thread alone, and by stop() after joining it.
+  // is touched by this thread alone, and by stop(): to wake this thread, and
+  // to reset it after joining.  The mutex covers replacing the ring against
+  // that wake; this thread's own reads of the pointer need no lock.
   std::unique_ptr<nprpc::impl::LockFreeRingBuffer> ingress_ring_;
+  std::mutex                                       ingress_ring_mutex_;
   std::thread                                      shm_thread_;
   std::atomic<bool>                                shm_running_{false};
 
@@ -5967,7 +5974,10 @@ private:
                            "(npquicrouter restarted?) — reattached", name);
           else
             NPRPC_LOG_INFO("[HTTP/3] Opened SHM ingress ring '{}'", name);
-          ingress_ring_ = std::move(ring);
+          {
+            std::lock_guard lock(ingress_ring_mutex_);
+            ingress_ring_.swap(ring);
+          }
         } catch (...) {
           // Not initialised yet; next check.
         }
@@ -5997,7 +6007,7 @@ private:
     auto next_check = std::chrono::steady_clock::now();
     bool warned_missing = false;
 
-    while (shm_running_.load(std::memory_order_acquire)) {
+    while (shm_running_.load(std::memory_order_seq_cst)) {
       const auto now = std::chrono::steady_clock::now();
       if (now >= next_check) {
         check_shm_rings();
@@ -6015,11 +6025,19 @@ private:
         continue;
       }
 
+      // Before rechecking shm_running_, so that stop()'s wake is never missed.
+      const uint32_t token = ingress_ring_->wake_token();
+      if (!shm_running_.load(std::memory_order_seq_cst)) break;
+
       auto view = ingress_ring_->try_read_view();
       if (!view) {
-        // Spin briefly then sleep via condvar; zero cost for the producer
-        // (no mutex/syscall) unless we actually go to sleep.
-        ingress_ring_->wait_for_readable(std::chrono::milliseconds(10));
+        // Sleep until a packet arrives, stop() wakes us, or the next ring
+        // check is due.  A short timeout here is not free: every wait starts
+        // with a burst of yields, and at 10 ms that kept an idle server at
+        // several percent CPU.
+        ingress_ring_->wait_for_readable(
+            std::chrono::ceil<std::chrono::milliseconds>(next_check - now),
+            token);
         continue;
       }
 
