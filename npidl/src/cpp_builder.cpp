@@ -1154,7 +1154,7 @@ void CppBuilder::emit_struct2(AstStructDecl* s, std::ostream& os, Target target)
         this, _1, _2), true);
   } else if (target == Target::Exception) {
     emit_line_doc(os, "", s->doc);
-    os << "class " << s->name
+    os << "class NPRPC_EXCEPTION_TYPE " << s->name
        << " : public ::nprpc::Exception {\n"
           "public:\n";
 

@@ -257,10 +257,10 @@ final class PoaDispatchExecutorTests: XCTestCase {
         let client = try makeShmClient(servant: servant, poa: Self.loopPoa!)
 
         let call = Task { try await client.returnU32() }
-        await Task.detached { servant.entered.wait() }.value
+        await servant.entered.waitAsync()
         XCTAssertFalse(currentCallIsCancelled, "false outside a servant method")
         call.cancel()
-        await Task.detached { servant.finished.wait() }.value
+        await servant.finished.waitAsync()
         XCTAssertTrue(servant.sawCancel)
     }
 

@@ -14,7 +14,7 @@
 
 #include <nprpc/impl/lock_free_ring_buffer.hpp>
 // visibility is hidden, so include the cpp directly
-#include "../../nprpc/src/shm/lock_free_ring_buffer.cpp"
+#include "../../src/shm/lock_free_ring_buffer.cpp"
 
 using namespace nprpc::impl;
 
@@ -446,6 +446,82 @@ TEST(LockFreeRingBuffer, ConcurrentProducersPayloadPressure)
 
   ASSERT_EQ(ring->try_read(rbuf.data(), rbuf.size()), 0u)
       << "ring should be empty after all messages consumed";
+}
+
+// Producers in several processes keep a small ring full.  Where the CPU may
+// reorder loads (ARM), a producer that reads read_cursor before write_cursor
+// takes a full ring for an empty one and overwrites unread messages.
+TEST(LockFreeRingBuffer, FullRingIsNeverOverwritten)
+{
+  constexpr uint32_t kProducers = 4;
+  constexpr uint32_t kMessages = 750'000;
+  constexpr size_t kMaxWords = 300;
+
+  const std::string name = "test_full_ring_" + std::to_string(::getpid());
+  auto ring = LockFreeRingBuffer::create(name, 8192);
+
+  // Every word of a message is its producer and sequence number.
+  auto word = [](uint32_t producer, uint32_t seq) {
+    return uint64_t(producer) << 32 | seq;
+  };
+
+  std::vector<pid_t> children;
+  for (uint32_t p = 0; p < kProducers; ++p) {
+    const pid_t pid = ::fork();
+    ASSERT_NE(pid, -1);
+    if (pid == 0) {
+      auto out = LockFreeRingBuffer::open(name);
+      std::vector<uint64_t> message(kMaxWords);
+      for (uint32_t seq = 0; seq < kMessages; ++seq) {
+        const size_t words = 1 + (seq * 7919u + p) % kMaxWords;
+        std::fill_n(message.begin(), words, word(p, seq));
+        while (!out->try_write(message.data(), words * sizeof(uint64_t)))
+          std::this_thread::yield();
+      }
+      ::_exit(0);
+    }
+    children.push_back(pid);
+  }
+
+  std::vector<uint32_t> next(kProducers, 0);
+  uint64_t received = 0;
+  uint64_t bad = 0;
+  auto last_progress = std::chrono::steady_clock::now();
+  while (received < uint64_t(kProducers) * kMessages && bad == 0) {
+    auto view = ring->try_read_view();
+    if (!view) {
+      if (std::chrono::steady_clock::now() - last_progress >
+          std::chrono::seconds(10))
+        break;
+      ring->wait_for_readable();
+      continue;
+    }
+    last_progress = std::chrono::steady_clock::now();
+
+    std::vector<uint64_t> message(view.size / sizeof(uint64_t));
+    std::memcpy(message.data(), view.data, message.size() * sizeof(uint64_t));
+    const uint32_t p = static_cast<uint32_t>(message.at(0) >> 32);
+    if (p >= kProducers)
+      ++bad;
+    else
+      for (uint64_t w : message)
+        bad += w != word(p, next[p]);
+    if (p < kProducers)
+      ++next[p];
+    ++received;
+    ring->commit_read(view);
+  }
+
+  EXPECT_EQ(bad, 0u) << "after " << received << " messages";
+  EXPECT_TRUE(bad != 0 || received == uint64_t(kProducers) * kMessages)
+      << "stalled after " << received << " messages";
+
+  for (pid_t pid : children) {
+    if (HasFailure())
+      ::kill(pid, SIGKILL); // may be waiting for room that will not come
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+  }
 }
 
 // Aborted reservations must be skipped by the consumer, releasing both the

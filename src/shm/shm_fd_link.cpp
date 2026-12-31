@@ -8,8 +8,9 @@
 #include <algorithm>
 #include <cstring>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 # include <cerrno>
+# include <fcntl.h>
 # include <poll.h>
 # include <sys/socket.h>
 # include <sys/un.h>
@@ -18,7 +19,7 @@
 
 namespace nprpc::impl {
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 
 namespace {
 
@@ -54,11 +55,35 @@ bool fill_address(const std::string& path, sockaddr_un& addr)
 
 } // namespace
 
+#if defined(__APPLE__)
+void shm_fd_configure(int fd)
+{
+  ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+  // The SDK has MSG_NOSIGNAL, but not every kernel we run on knows it.
+  const int on = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+}
+#endif
+
+UniqueFd shm_fd_socket()
+{
+#if defined(__APPLE__)
+  // No SOCK_SEQPACKET.  A stream does as well, because every record has a
+  // fixed size and is read whole (MSG_WAITALL).
+  UniqueFd sock(::socket(AF_UNIX, SOCK_STREAM, 0));
+  if (sock)
+    shm_fd_configure(sock.get());
+  return sock;
+#else
+  return UniqueFd(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+#endif
+}
+
 std::string ShmFdLink::socket_path(const std::string& listener_name)
 {
   // Beside the rings, so that whoever can reach them — another container
   // with the same directory mounted as its /dev/shm — can reach it too.
-  return "/dev/shm" + make_shm_name(listener_name, "fd");
+  return shm_dir() + make_shm_name(listener_name, "fd");
 }
 
 std::shared_ptr<ShmFdLink> ShmFdLink::connect(const std::string& listener_name,
@@ -69,7 +94,7 @@ std::shared_ptr<ShmFdLink> ShmFdLink::connect(const std::string& listener_name,
       channel_id.size() >= sizeof(ShmFdHello::channel_id))
     return nullptr;
 
-  UniqueFd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+  UniqueFd sock = shm_fd_socket();
   if (!sock)
     return nullptr;
 
@@ -99,7 +124,7 @@ std::shared_ptr<ShmFdLink> ShmFdLink::connect(const std::string& listener_name,
 
   uint32_t answer = 0;
   if (ready != 1 ||
-      ::recv(sock.get(), &answer, sizeof(answer), 0) !=
+      ::recv(sock.get(), &answer, sizeof(answer), MSG_WAITALL) !=
           static_cast<ssize_t>(sizeof(answer)) ||
       answer != ShmFdHello::kAccepted) {
     NPRPC_LOG_WARN("SHM fd link: listener did not accept channel {}",
@@ -195,7 +220,11 @@ bool ShmFdLink::receive_record(uint16_t& slot,
 
   ssize_t n;
   do {
+#if defined(__APPLE__)
+    n = ::recvmsg(socket_.get(), &msg, MSG_WAITALL);
+#else
     n = ::recvmsg(socket_.get(), &msg, MSG_CMSG_CLOEXEC);
+#endif
   } while (n < 0 && errno == EINTR);
   if (n <= 0)
     return false; // peer gone
@@ -208,8 +237,12 @@ bool ShmFdLink::receive_record(uint16_t& slot,
       continue;
     const size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
     const auto* in = reinterpret_cast<const int*>(CMSG_DATA(c));
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; i < count; ++i) {
       fds.emplace_back(in[i]);
+#if defined(__APPLE__)
+      ::fcntl(in[i], F_SETFD, FD_CLOEXEC); // no MSG_CMSG_CLOEXEC
+#endif
+    }
   }
 
   if (n != static_cast<ssize_t>(sizeof(record)) ||
@@ -262,7 +295,7 @@ std::vector<UniqueFd> ShmFdLink::receive(uint16_t slot)
   }
 }
 
-#else // !__linux__
+#else // no Unix sockets
 
 std::string ShmFdLink::socket_path(const std::string&) { return {}; }
 

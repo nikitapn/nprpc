@@ -25,6 +25,9 @@
 #include <thread>
 #include <unistd.h>
 #include <sys/wait.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
 
 using namespace nprpc::impl;
 
@@ -298,9 +301,36 @@ TEST(SharedMemoryPeerLiveness, KilledServerProcessIsDetected)
   ::close(to_parent[0]);
 }
 
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
 
 namespace {
+
+#if defined(__APPLE__)
+
+// No per-thread count here, so count for the whole process, whose other
+// threads are asleep too.  The allowance is for the test's own sleeps; the old
+// loop would have added at least 15.
+constexpr long kIdleSwitches = 8;
+
+long context_switches(const std::string&)
+{
+  task_events_info info{};
+  mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
+  if (::task_info(mach_task_self(), TASK_EVENTS_INFO,
+                  reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+    return -1;
+  return info.csw;
+}
+
+std::string start_and_find_reader(SharedMemoryChannel& channel)
+{
+  channel.start_reading();
+  return "process";
+}
+
+#else
+
+constexpr long kIdleSwitches = 2;
 
 std::set<std::string> thread_ids()
 {
@@ -310,7 +340,7 @@ std::set<std::string> thread_ids()
   return ids;
 }
 
-long voluntary_switches(const std::string& tid)
+long context_switches(const std::string& tid)
 {
   std::ifstream in("/proc/self/task/" + tid + "/status");
   std::string line;
@@ -334,6 +364,8 @@ std::string start_and_find_reader(SharedMemoryChannel& channel)
   }
   return {};
 }
+
+#endif
 
 } // namespace
 
@@ -389,10 +421,11 @@ TEST(SharedMemoryPeerLiveness, KilledServerWakesTheReader)
   // Idle: the reader should be asleep, not ticking.  The old loop woke ten
   // times a second here.
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  const long before = voluntary_switches(reader);
+  const long before = context_switches(reader);
   std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-  const long after = voluntary_switches(reader);
-  EXPECT_LE(after - before, 2) << "the idle read thread is still polling";
+  const long after = context_switches(reader);
+  ASSERT_GE(before, 0);
+  EXPECT_LE(after - before, kIdleSwitches) << "the idle read thread is still polling";
 
   ASSERT_EQ(::kill(server, SIGKILL), 0);
   int status = 0;

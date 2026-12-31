@@ -5,8 +5,6 @@
 #include <nprpc/impl/lock_free_ring_buffer.hpp>
 #include <nprpc/impl/shared_memory_listener.hpp>
 
-#include <boost/interprocess/shared_memory_object.hpp>
-
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -14,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <filesystem>
 #endif
 
@@ -33,11 +31,10 @@ namespace nprpc::impl {
 // destructor runs. The next server to start is the first process in a
 // position to notice, so this runs there.
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 
 namespace {
 
-constexpr const char* kShmDir    = "/dev/shm";
 constexpr std::string_view kPrefix = "nprpc_";
 
 // What is known about the processes behind one channel's segments.
@@ -76,12 +73,13 @@ constexpr std::uintmax_t kSmallestRing = 16 * 1024;
 
 size_t reap_stale_shm_segments()
 {
+  const std::string& dir_name = shm_dir();
   std::map<std::string, Group> groups;
 
   std::error_code ec;
-  std::filesystem::directory_iterator dir(kShmDir, ec);
+  std::filesystem::directory_iterator dir(dir_name, ec);
   if (ec) {
-    NPRPC_LOG_WARN("Cannot scan {} for stale segments: {}", kShmDir,
+    NPRPC_LOG_WARN("Cannot scan {} for stale segments: {}", dir_name,
                    ec.message());
     return 0;
   }
@@ -138,7 +136,7 @@ size_t reap_stale_shm_segments()
     for (const auto& segment : group.segments) {
       // Leading slash, as everything else in this transport names them.
       const std::string shm_name = "/" + segment;
-      if (boost::interprocess::shared_memory_object::remove(shm_name.c_str())) {
+      if (std::filesystem::remove(dir_name + shm_name, ec)) {
         ++removed;
         NPRPC_LOG_INFO("Removed stale shared memory segment '{}'", shm_name);
       } else {
@@ -152,12 +150,12 @@ size_t reap_stale_shm_segments()
   // before it, so one without the other is a leftover.
   for (const auto& socket : fd_sockets) {
     const std::string base = socket.substr(0, socket.size() - 3);
-    const auto ring = std::filesystem::path(kShmDir) / (base + "_accept");
+    const auto ring = std::filesystem::path(dir_name) / (base + "_accept");
     if (std::filesystem::exists(ring, ec) || ec)
       continue;
-    if (std::filesystem::remove(std::filesystem::path(kShmDir) / socket, ec)) {
+    if (std::filesystem::remove(std::filesystem::path(dir_name) / socket, ec)) {
       ++removed;
-      NPRPC_LOG_INFO("Removed stale socket '{}/{}'", kShmDir, socket);
+      NPRPC_LOG_INFO("Removed stale socket '{}/{}'", dir_name, socket);
     }
   }
 
@@ -171,8 +169,7 @@ size_t reap_stale_shm_segments()
 
 size_t reap_stale_shm_segments()
 {
-  // Nothing to walk: Windows unmaps a section when its last handle closes,
-  // and macOS gives no directory of POSIX shared memory to enumerate.
+  // Nothing to walk: Windows unmaps a section when its last handle closes.
   return 0;
 }
 

@@ -77,6 +77,15 @@
 
 namespace nprpc::impl {
 
+static inline void cpu_relax()
+{
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  asm volatile("yield" ::: "memory");
+#endif
+}
+
 // -----------------------------------------------------------------------------
 // constants
 // -----------------------------------------------------------------------------
@@ -233,7 +242,7 @@ class UringClientConnection
     if (::io_uring_submit(&ring_send_) < 0) return -errno;
     for (int i = 0; i < kSpinIter; ++i) {
       if (::io_uring_peek_cqe(&ring_send_, cqe_out) == 0) return 0;
-      __builtin_ia32_pause();
+      cpu_relax();
     }
     return ::io_uring_wait_cqe(&ring_send_, cqe_out);
   }
@@ -335,7 +344,7 @@ class UringClientConnection
     io_uring_cqe* cqe = nullptr;
     for (int i = 0; i < kSpinIter; ++i) {
       if (::io_uring_peek_cqe(&ring_send_, &cqe) == 0) goto done;
-      __builtin_ia32_pause();
+      cpu_relax();
     }
     ::io_uring_wait_cqe(&ring_send_, &cqe);
   done:

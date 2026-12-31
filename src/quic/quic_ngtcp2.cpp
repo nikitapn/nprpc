@@ -16,6 +16,7 @@
 #include <nprpc/impl/stream_manager.hpp>
 #include <nprpc/impl/telemetry.hpp>
 #include <nprpc/impl/quic_connection_limiter.hpp>
+#include "../atomic_shared_ptr.hpp"
 #include "../logging.hpp"
 #include "quic_frame_reader.hpp"
 #include "quic_udp_receiver.hpp"
@@ -33,6 +34,8 @@
 #include <openssl/rand.h>
 #include <openssl/x509v3.h>
 #include <openssl/ssl.h>
+
+#include <nprpc/move_only_function.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/ip/udp.hpp>
@@ -84,7 +87,7 @@
 
 namespace nprpc::impl {
 
-static std::atomic<std::shared_ptr<const QuicClientTlsConfig>> client_tls_config{
+static nprpc::impl::AtomicSharedPtr<const QuicClientTlsConfig> client_tls_config{
     std::make_shared<const QuicClientTlsConfig>()};
 
 static bool configure_client_credentials(SSL_CTX* ctx, const QuicClientTlsConfig& config)
@@ -102,7 +105,7 @@ static bool configure_client_credentials(SSL_CTX* ctx, const QuicClientTlsConfig
        SSL_CTX_check_private_key(ctx) == 1);
 }
 
-static std::atomic<std::shared_ptr<const std::string>> client_server_name{
+static nprpc::impl::AtomicSharedPtr<const std::string> client_server_name{
     std::make_shared<const std::string>()};
 
 void set_quic_client_server_name(std::string name)
@@ -275,7 +278,7 @@ static ngtcp2_path make_path(const boost::asio::ip::udp::endpoint& local,
 // GSO send: pack all QUIC packets in one contiguous buffer, then hand them
 // to the kernel in a single sendmsg() with UDP_SEGMENT so the NIC/driver
 // does the actual segmentation (true GSO, 1 syscall per do_write()).
-// Falls back to a plain sendmsg on kernels without UDP_SEGMENT.
+// Without UDP_SEGMENT (macOS) it is one sendmsg per packet.
 // ---------------------------------------------------------------------------
 // Where ngtcp2 wants a packet sent.  It moves to a client's new address once it
 // has validated it, which only works if this is what actually gets used.
@@ -292,6 +295,16 @@ static void send_gso(int fd,
                      const uint8_t* data, size_t len, size_t gso_size,
                      const PacketSource& source = {}, ngtcp2_conn* conn = nullptr)
 {
+#if !defined(UDP_SEGMENT)
+  // Nobody below splits the batch, and sent whole it would be one datagram.
+  if (gso_size && len > gso_size) {
+    for (size_t off = 0; off < len; off += gso_size)
+      send_gso(fd, remote, data + off, std::min(gso_size, len - off), gso_size,
+               source, conn);
+    return;
+  }
+#endif
+
   iovec iov{ const_cast<uint8_t*>(data), len };
 
   alignas(cmsghdr) uint8_t ctrl[CMSG_SPACE(sizeof(uint16_t)) +
@@ -818,7 +831,7 @@ private:
   boost::asio::ip::udp::endpoint local_ep_;
   QuicUdpReceiver receiver_;
 
-  std::atomic<std::shared_ptr<SSL_CTX>> ssl_ctx_;
+  nprpc::impl::AtomicSharedPtr<SSL_CTX> ssl_ctx_;
 
   std::array<uint8_t, 32> retry_secret_{}; // Tokens don't outlive the listener.
   std::shared_ptr<QuicConnectionLimiter> limiter_;
@@ -1688,7 +1701,10 @@ bool QuicNgtcp2Listener::start()
   socket_.set_option(boost::asio::socket_base::reuse_address(true), ec);
   // Without these, replies come from whichever address the kernel prefers.
   const int enabled = 1;
-  if (::setsockopt(socket_.native_handle(), IPPROTO_IP, IP_PKTINFO, &enabled, sizeof(enabled)) != 0 ||
+  if (
+#if !defined(__APPLE__) // which reports IPv4 packets here as IPV6_PKTINFO too
+      ::setsockopt(socket_.native_handle(), IPPROTO_IP, IP_PKTINFO, &enabled, sizeof(enabled)) != 0 ||
+#endif
       ::setsockopt(socket_.native_handle(), IPPROTO_IPV6, IPV6_RECVPKTINFO, &enabled, sizeof(enabled)) != 0) {
     NPRPC_QUIC_ERROR("cannot read packet destinations, errno={}", errno);
   }
@@ -1998,7 +2014,7 @@ public:
 
 private:
   void do_connect(boost::asio::ip::udp::endpoint      remote_ep,
-                  std::move_only_function<void(bool)> on_done);
+                  nprpc::move_only_function<void(bool)> on_done);
   void do_receive();
   bool read_udp_packet(const boost::asio::ip::udp::endpoint& from,
                        std::span<const uint8_t> packet);
@@ -2083,7 +2099,7 @@ private:
   ngtcp2_ccerr                   last_error_{};
 
   // Stored during async connect; resolved by on_handshake_complete
-  std::move_only_function<void(bool)> connect_callback_;
+  nprpc::move_only_function<void(bool)> connect_callback_;
 
   // Dispatch hook for server-initiated Request frames (e.g. stream chunks)
   std::function<void(flat_buffer&)> request_dispatch_;
@@ -2192,7 +2208,7 @@ QuicNgtcp2ClientConn::ConnectResult QuicNgtcp2ClientConn::connect(
 }
 
 void QuicNgtcp2ClientConn::do_connect(boost::asio::ip::udp::endpoint   remote_ep,
-                                       std::move_only_function<void(bool)> on_done)
+                                       nprpc::move_only_function<void(bool)> on_done)
 {
   boost::system::error_code ec;
   const auto proto = remote_ep.address().is_v6()

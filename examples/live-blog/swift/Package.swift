@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
   name: "LiveBlogServer",
   platforms: [
-    .macOS(.v13)
+    .macOS("14.4")
   ],
   dependencies: [
     // NPRPC Swift bindings — pre-installed in the Docker image

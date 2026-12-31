@@ -3,6 +3,7 @@
 import datetime
 import ipaddress
 import os
+import shutil
 import signal
 import socket
 import pathlib
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='nprpc-quic-tls-') as directory:
     for name, content in list(hosts_files.items()):
         hosts_files[name] = root / (name + '.hosts')
         hosts_files[name].write_text(content)
-    private_hosts_work = subprocess.run(
+    private_hosts_work = shutil.which('unshare') is not None and subprocess.run(
         [*private_hosts, str(hosts_files['named']), 'true'], capture_output=True).returncode == 0
 
     def start_relay(rebind_after=None, payload_limit=65535):

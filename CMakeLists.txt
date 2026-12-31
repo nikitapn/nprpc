@@ -7,6 +7,12 @@ else()
   set(NPRPC_IS_TOPLEVEL_PROJECT OFF)
 endif()
 
+# Shared memory on macOS sleeps in os_sync_wait_on_address, new in 14.4.
+# Has to be set before project().
+if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Minimum macOS version")
+endif()
+
 project(nprpc 
   VERSION 1.0.0
   DESCRIPTION "Multi-Transport RPC Framework and more"
@@ -148,7 +154,7 @@ elseif(NPRPC_USE_BORINGSSL)
 endif()
 
 # liburing is only used by the TCP io_uring backend.
-if(NPRPC_ENABLE_TCP)
+if(NPRPC_ENABLE_TCP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(uring REQUIRED IMPORTED_TARGET liburing)
 endif()
@@ -211,7 +217,7 @@ if(NPRPC_ENABLE_HTTP3)
   set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
   add_subdirectory(third_party/nghttp3 EXCLUDE_FROM_ALL)
 
-  if(UNIX AND NOT WIN32)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(libbpf QUIET IMPORTED_TARGET libbpf)
     find_program(CLANG_EXECUTABLE NAMES clang)
@@ -394,10 +400,14 @@ if(NPRPC_ENABLE_TCP)
   target_sources(nprpc PRIVATE
     src/tcp/client_socket_connection.cpp
     src/tcp/server_session_socket.cpp
-    src/tcp/server_epoll.cpp
-    src/tcp/server_uring.cpp
-    src/tcp/client_uring_connection.cpp
   )
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(nprpc PRIVATE
+      src/tcp/server_epoll.cpp
+      src/tcp/server_uring.cpp
+      src/tcp/client_uring_connection.cpp
+    )
+  endif()
   target_compile_definitions(nprpc PUBLIC NPRPC_TCP_ENABLED NPRPC_ENABLE_TCP)
 endif()
 
@@ -515,7 +525,7 @@ target_link_libraries(nprpc
     unordered_dense::unordered_dense
 )
 
-if(NPRPC_ENABLE_TCP)
+if(NPRPC_ENABLE_TCP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(nprpc PUBLIC PkgConfig::uring)
 endif()
 
@@ -612,6 +622,10 @@ if(NPRPC_ENABLE_HTTP3)
 endif()
 
 # Platform-specific settings
+if(APPLE)
+  # IPV6_RECVPKTINFO and IPV6_PKTINFO, for the QUIC listener.
+  target_compile_definitions(nprpc PRIVATE __APPLE_USE_RFC_3542)
+endif()
 if(WIN32 AND NPRPC_NEED_OPENSSL)
   target_link_libraries(nprpc PUBLIC crypt32)
 endif()
@@ -660,8 +674,13 @@ if(NPRPC_BUILD_TOOLS)
     )
   # Find the installed libnprpc in any prefix.
   include(GNUInstallDirs)
+  if(APPLE)
+    set(_nprpc_rpath_origin "@loader_path")
+  else()
+    set(_nprpc_rpath_origin "$ORIGIN")
+  endif()
   set_target_properties(npnameserver PROPERTIES
-    INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    INSTALL_RPATH "${_nprpc_rpath_origin}/../${CMAKE_INSTALL_LIBDIR}")
 
   if(TARGET npidl)
     add_dependencies(npnameserver nprpc_stub_gen)
@@ -715,7 +734,13 @@ if(NPRPC_BUILD_EXAMPLES)
 endif()
 
 # SNI-based QUIC+TLS reverse proxy
-option(NPRPC_BUILD_ROUTER "Build npquicrouter SNI proxy" ${NPRPC_IS_TOPLEVEL_PROJECT})
+# The router is built on Linux socket features (recvmmsg, GSO, reuseport eBPF).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_nprpc_router_default ${NPRPC_IS_TOPLEVEL_PROJECT})
+else()
+  set(_nprpc_router_default OFF)
+endif()
+option(NPRPC_BUILD_ROUTER "Build npquicrouter SNI proxy" ${_nprpc_router_default})
 if(NPRPC_BUILD_ROUTER)
   add_subdirectory(npquicrouter)
 endif()

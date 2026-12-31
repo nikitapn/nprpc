@@ -295,6 +295,7 @@ void init_socket(net::io_context& ioc)
                    "initialization.");
     return;
   }
+#if defined(__linux__)
   if (g_cfg.use_uring_tcp) {
     init_socket_uring(g_cfg.listen_tcp_port);
     return;
@@ -303,6 +304,11 @@ void init_socket(net::io_context& ioc)
     init_socket_epoll(g_cfg.listen_tcp_port);
     return;
   }
+#else
+  if (g_cfg.use_uring_tcp || g_cfg.use_epoll_tcp)
+    NPRPC_LOG_WARN("The epoll and io_uring TCP servers are Linux only; using "
+                   "Boost.Asio");
+#endif
   g_tcp_acceptor = std::make_shared<Acceptor>(ioc, g_cfg.listen_tcp_port);
   g_tcp_acceptor->do_accept();
   NPRPC_LOG_INFO("TCP listener started on port {}", g_cfg.listen_tcp_port);
@@ -310,6 +316,7 @@ void init_socket(net::io_context& ioc)
 
 void stop_socket_listener()
 {
+#if defined(__linux__)
   if (g_cfg.use_uring_tcp) {
     stop_socket_uring();
     return;
@@ -318,6 +325,7 @@ void stop_socket_listener()
     stop_socket_epoll();
     return;
   }
+#endif
   if (g_tcp_acceptor) {
     g_tcp_acceptor->stop();
     g_tcp_acceptor.reset();

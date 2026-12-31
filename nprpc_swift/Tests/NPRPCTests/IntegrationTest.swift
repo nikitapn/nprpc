@@ -916,7 +916,7 @@ final class IntegrationTests: XCTestCase {
 
         // Test 1: Send a single object
         try await testClient.sendObject(o: simpleObj1)
-        semaphore.wait()
+        await semaphore.waitAsync()
         XCTAssertEqual(simpleServant1.value, 42, "SendObject should have called SetValue(42) on the object")
 
         // Test 2: Release the received object
@@ -925,7 +925,7 @@ final class IntegrationTests: XCTestCase {
         // Test 3: Send nested objects
         let nested = NestedObjects(object1: simpleObj1, object2: simpleObj2)
         try await testClient.sendNestedObjects(o: nested)
-        semaphore.wait()
+        await semaphore.waitAsync()
         XCTAssertEqual(simpleServant1.value, 100, "SendNestedObjects should have called SetValue(100) on object1")
         XCTAssertEqual(simpleServant2.value, 200, "SendNestedObjects should have called SetValue(200) on object2")
     }

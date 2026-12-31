@@ -7,7 +7,13 @@
 #include <nprpc/impl/process_identity.hpp>
 
 #include <atomic>
+#if defined(__APPLE__)
+#include <boost/interprocess/managed_mapped_file.hpp>
+#include <limits.h>
+#include <unistd.h>
+#else
 #include <boost/interprocess/managed_shared_memory.hpp>
+#endif
 #include <boost/interprocess/sync/interprocess_condition.hpp>
 #include <boost/interprocess/sync/interprocess_mutex.hpp>
 #include <boost/interprocess/sync/scoped_lock.hpp>
@@ -17,7 +23,45 @@
 #include <optional>
 #include <string>
 
+// A reader can sleep on wake_seq itself: a futex on Linux,
+// os_sync_wait_on_address on macOS.  Elsewhere it is a process-shared condvar.
+#if defined(__linux__) || defined(__APPLE__)
+#define NPRPC_SHM_HAS_FUTEX 1
+#else
+#define NPRPC_SHM_HAS_FUTEX 0
+#endif
+
 namespace nprpc::impl {
+
+#if defined(__APPLE__)
+// On macOS the rings are mapped files.  POSIX shared memory there takes names
+// of 31 characters at most, cannot be listed, and has no inode to tell one
+// object from another of the same name.
+using ManagedShm = boost::interprocess::managed_mapped_file;
+#else
+using ManagedShm = boost::interprocess::managed_shared_memory;
+#endif
+
+// The directory the segments are files in, without a trailing slash.  On macOS
+// this is private to the user, and the same for all of their processes
+// whatever TMPDIR says; the cache directory rather than the temporary one,
+// which the system clears of files that look unused.
+inline const std::string& shm_dir()
+{
+#if defined(__APPLE__)
+  static const std::string dir = [] {
+    char buf[PATH_MAX];
+    const size_t n = ::confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof(buf));
+    std::string path = n > 0 && n <= sizeof(buf) ? buf : "/tmp";
+    while (path.size() > 1 && path.back() == '/')
+      path.pop_back();
+    return path;
+  }();
+#else
+  static const std::string dir = "/dev/shm";
+#endif
+  return dir;
+}
 
 // Lock-free ring buffer for multiple producers, single consumer (MPSC).
 // Uses memory-mapped shared memory with a mirrored payload mapping for
@@ -75,7 +119,8 @@ namespace nprpc::impl {
 //      read_cursor = {slot+1, (payload_off + claimed_size) % buffer_size}.
 //
 // Synchronization:
-// - write_cursor: claimed via CAS (acq_rel).
+// - write_cursor: claimed via CAS (acq_rel); loaded with acquire, so that a
+//   producer reads read_cursor after it.
 // - actual_size: zero at init, release-zeroed by consumer, release-set by
 //   producer.
 // - read_cursor: single-consumer, release store so producers' acquire load
@@ -147,7 +192,7 @@ struct alignas(64) RingBufferHeader {
   size_t   buffer_size;        // Payload ring size in bytes
   uint32_t max_message_size;   // Maximum single message size
 
-  // For blocking reads on platforms without futexes.  On Linux both are
+  // For blocking reads on platforms without futexes.  With one both are
   // unused (see wake_seq) but stay, so that no field after them moves and a
   // process built before the change still finds every field where it was.
   boost::interprocess::interprocess_mutex   mutex;
@@ -174,7 +219,7 @@ struct alignas(64) RingBufferHeader {
   // by such a writer leaves it 0, which means "judge by pid alone".
   std::atomic<uint64_t> writer_pid_ns{0};
 
-  // Linux wake-up: producers bump it after publishing and FUTEX_WAKE when a
+  // Futex wake-up: producers bump it after publishing and FUTEX_WAKE when a
   // reader is waiting; a reader FUTEX_WAITs on the value it saw.  It replaces
   // mutex + data_available because a lock shared between processes is one a
   // process can die holding.  A reader SIGKILLed on its way out of a wait
@@ -288,7 +333,7 @@ public:
   void wait_for_readable(std::chrono::milliseconds timeout = std::chrono::milliseconds(10));
 
   // A timeout that never expires: sleep until data or a wake_readers().
-  // Linux only — elsewhere the wait is a process-shared condvar, and a wake
+  // Needs NPRPC_SHM_HAS_FUTEX — elsewhere it is a process-shared condvar, and a wake
   // sent before the waiter takes its mutex is lost, so callers there keep a
   // finite timeout to recheck what they are waiting on.
   static constexpr std::chrono::milliseconds kWaitForever{-1};
@@ -379,7 +424,7 @@ public:
 
 private:
   LockFreeRingBuffer(const std::string& name,
-                     boost::interprocess::managed_shared_memory&& shm,
+                     ManagedShm&& shm,
                      RingBufferHeader* header,
                      SlotHeader*       slot_headers,
                      uint8_t*          payload_region,
@@ -409,7 +454,7 @@ private:
   void sleep_until_notified(std::chrono::milliseconds timeout, uint32_t seen);
 
   std::string name_;
-  boost::interprocess::managed_shared_memory shm_;
+  ManagedShm shm_;
   RingBufferHeader* header_;
   SlotHeader*       slot_headers_; // Fixed-size header ring (kRingSlots entries)
   uint8_t*          payload_region_; // Points to start of mirrored payload region

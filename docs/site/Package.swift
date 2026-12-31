@@ -9,7 +9,7 @@ let nprpcSwift = Context.environment["NPRPC_SWIFT_ROOT"] ?? "../../nprpc_swift"
 
 let package = Package(
   name: "docs-site",
-  platforms: [.macOS(.v13)],
+  platforms: [.macOS("14.4")],
   dependencies: [
     .package(path: nprpcSwift),
   ],

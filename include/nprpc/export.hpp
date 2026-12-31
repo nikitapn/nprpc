@@ -32,3 +32,12 @@
 #define NPRPC_IMPORT_ATTR
 #endif
 #endif
+
+// For exception classes defined in headers.  One thrown in one module and
+// caught in another has to be the same type in both, which on macOS takes a
+// type_info that the modules share, so it cannot be hidden.
+#if defined(__GNUC__) || defined(__clang__)
+#define NPRPC_EXCEPTION_TYPE __attribute__((visibility("default")))
+#else
+#define NPRPC_EXCEPTION_TYPE
+#endif

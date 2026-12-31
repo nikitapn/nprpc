@@ -103,11 +103,27 @@ class Server:
         return result.returncode == 0
 
 
-def udp():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.connect(('127.0.0.1', PORT))
+def udp(host='127.0.0.1'):
+    sock = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_DGRAM)
+    sock.connect((host, PORT))
     sock.settimeout(1)
     return sock
+
+
+def localhost_ips():
+    """Every IP the real client may come from: it tries all that localhost has."""
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+            sock.bind(('::1', 0))
+        return ['127.0.0.1', '::1']
+    except OSError:
+        return ['127.0.0.1']
+
+
+def stall(sock):
+    """Proves the socket's address, then leaves the handshake unfinished."""
+    scid, (retry_scid, token) = request_retry(sock)
+    sock.send(initial(retry_scid, scid, token))
 
 
 def request_retry(sock):
@@ -159,10 +175,9 @@ with Server('0,0,0') as server:
 # Clients that prove their address, then stop, use up their allowance until the
 # handshake timeout frees it. No one else is affected, since they're counted per IP.
 with Server('0,2,0') as server:
-    sockets = [udp(), udp()]
+    sockets = [udp(ip) for ip in localhost_ips() for _ in range(2)]
     for sock in sockets:
-        scid, (retry_scid, token) = request_retry(sock)
-        sock.send(initial(retry_scid, scid, token))
+        stall(sock)
     time.sleep(0.5)
     started = time.monotonic()
     expect('connections past the per-IP limit are dropped', not server.client_connects())
@@ -175,8 +190,7 @@ with Server('0,2,0') as server:
 
 with Server('1,0,0') as server:
     with udp() as sock:
-        scid, (retry_scid, token) = request_retry(sock)
-        sock.send(initial(retry_scid, scid, token))
+        stall(sock)
         time.sleep(0.5)
         expect('connections past the overall limit are dropped', not server.client_connects())
 
@@ -191,9 +205,11 @@ with Server('0,0,1') as server:
     connected, unhindered = timed_connect(server)
     expect('a client within the rate connects', connected)
     time.sleep(1.1)
-    with udp() as sock:
-        scid, (retry_scid, token) = request_retry(sock)
-        sock.send(initial(retry_scid, scid, token))
-        connected, delayed = timed_connect(server)
+    sockets = [udp(ip) for ip in localhost_ips()]
+    for sock in sockets:
+        stall(sock)
+    connected, delayed = timed_connect(server)
+    for sock in sockets:
+        sock.close()
     expect('a client over the rate is held back until the next second',
            connected and delayed > unhindered + 0.4, f'{unhindered:.3f}s, then {delayed:.3f}s')

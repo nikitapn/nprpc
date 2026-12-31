@@ -358,7 +358,7 @@ parse_http_date(std::string_view s) noexcept
                             + sec;
 
   auto sys = std::chrono::sys_seconds{std::chrono::seconds{epoch_sec}};
-  return std::chrono::clock_cast<std::filesystem::file_time_type::clock>(sys);
+  return std::filesystem::file_time_type::clock::from_sys(sys);
 }
 
 bool not_modified_since(std::filesystem::file_time_type mtime,

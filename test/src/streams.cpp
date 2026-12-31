@@ -401,7 +401,9 @@ TEST_F(NprpcTest, TestObjectStream)
   };
 
   exec_test(nprpc::ObjectActivationFlags::ws);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 TEST_F(NprpcTest, TestStringVectorStream)
@@ -556,7 +558,9 @@ TEST_F(NprpcTest, TestClientStream)
   };
 
   exec_test(nprpc::ObjectActivationFlags::ws);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 TEST_F(NprpcTest, TestBidiStream)
@@ -859,7 +863,9 @@ TEST_F(NprpcTest, TestBidiStream)
   };
 
   exec_test(nprpc::ObjectActivationFlags::ws);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 } // namespace nprpctest

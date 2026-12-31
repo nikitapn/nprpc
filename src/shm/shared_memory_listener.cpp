@@ -11,8 +11,9 @@
 #include <boost/interprocess/mapped_region.hpp>
 #include <boost/interprocess/shared_memory_object.hpp>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 # include <cerrno>
+# include <fcntl.h>
 # include <poll.h>
 # include <sys/socket.h>
 # include <sys/stat.h>
@@ -150,7 +151,7 @@ void SharedMemoryListener::accept_loop()
       const uint32_t token = accept_ring_->wake_token();
       if (!running_)
         break;
-#if defined(__linux__)
+#if NPRPC_SHM_HAS_FUTEX
       accept_ring_->wait_for_readable(LockFreeRingBuffer::kWaitForever, token);
 #else
       accept_ring_->wait_for_readable(std::chrono::milliseconds(100), token);
@@ -253,7 +254,7 @@ void SharedMemoryListener::handle_connection_request(
   }
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 
 void SharedMemoryListener::open_fd_socket()
 {
@@ -268,7 +269,7 @@ void SharedMemoryListener::open_fd_socket()
   addr.sun_family = AF_UNIX;
   std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
 
-  UniqueFd sock(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+  UniqueFd sock = shm_fd_socket();
   ::unlink(path.c_str());
   if (!sock ||
       ::bind(sock.get(), reinterpret_cast<const sockaddr*>(&addr),
@@ -282,7 +283,7 @@ void SharedMemoryListener::open_fd_socket()
   // Whoever may open the accept ring may connect here, and nobody else:
   // the same mode, which the directory's setup decided.
   struct stat ring{};
-  const auto ring_path = "/dev/shm" + make_shm_name(listener_name_, "accept");
+  const auto ring_path = shm_dir() + make_shm_name(listener_name_, "accept");
   if (::stat(ring_path.c_str(), &ring) == 0)
     ::chmod(path.c_str(), ring.st_mode & 0777);
 
@@ -293,6 +294,25 @@ void SharedMemoryListener::open_fd_socket()
     return;
   }
 
+#if defined(__APPLE__)
+  // Here shutdown() does not wake accept(), so the loop polls and this pipe
+  // ends it.
+  int wake[2];
+  if (::pipe(wake) != 0) {
+    NPRPC_LOG_WARN("SharedMemoryListener: pipe failed, no file descriptor "
+                   "passing: {}",
+                   std::strerror(errno));
+    ::unlink(path.c_str());
+    return;
+  }
+  fd_wake_read_.reset(wake[0]);
+  fd_wake_write_.reset(wake[1]);
+  for (int fd : {wake[0], wake[1]})
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+  // A client may leave between poll() and accept(), which must not block then.
+  ::fcntl(sock.get(), F_SETFL, O_NONBLOCK);
+#endif
+
   fd_listen_socket_ = std::move(sock);
   fd_socket_path_ = path;
 }
@@ -301,8 +321,12 @@ void SharedMemoryListener::close_fd_socket()
 {
   if (!fd_listen_socket_)
     return;
-  // Wakes the accept() below with an error; running_ is already false.
+  // Wakes the accept loop below; running_ is already false.
+#if defined(__APPLE__)
+  fd_wake_write_.reset();
+#else
   ::shutdown(fd_listen_socket_.get(), SHUT_RDWR);
+#endif
   if (fd_accept_thread_ && fd_accept_thread_->joinable())
     fd_accept_thread_->join();
   fd_accept_thread_.reset();
@@ -313,8 +337,24 @@ void SharedMemoryListener::close_fd_socket()
 void SharedMemoryListener::fd_accept_loop()
 {
   while (running_) {
+#if defined(__APPLE__)
+    pollfd pfds[2] = {{fd_listen_socket_.get(), POLLIN, 0},
+                      {fd_wake_read_.get(), POLLIN, 0}};
+    if (::poll(pfds, 2, -1) < 0 && errno != EINTR)
+      break;
+    if (pfds[1].revents != 0 || !running_)
+      break;
+    UniqueFd connection(::accept(fd_listen_socket_.get(), nullptr, nullptr));
+    if (connection) {
+      shm_fd_configure(connection.get());
+      ::fcntl(connection.get(), F_SETFL, 0); // O_NONBLOCK is inherited
+    } else if (errno == EAGAIN) {
+      continue;
+    }
+#else
     UniqueFd connection(
         ::accept4(fd_listen_socket_.get(), nullptr, nullptr, SOCK_CLOEXEC));
+#endif
     if (connection) {
       handle_fd_connection(std::move(connection));
       continue;
@@ -346,7 +386,7 @@ void SharedMemoryListener::handle_fd_connection(UniqueFd connection)
     return;
 
   ShmFdHello hello;
-  if (::recv(connection.get(), &hello, sizeof(hello), 0) !=
+  if (::recv(connection.get(), &hello, sizeof(hello), MSG_WAITALL) !=
           static_cast<ssize_t>(sizeof(hello)) ||
       hello.magic != ShmFdHello::MAGIC ||
       hello.version != ShmFdHello::VERSION)
@@ -377,7 +417,7 @@ void SharedMemoryListener::handle_fd_connection(UniqueFd connection)
   }
 }
 
-#else // !__linux__
+#else // no Unix sockets
 
 void SharedMemoryListener::open_fd_socket() {}
 void SharedMemoryListener::close_fd_socket() {}

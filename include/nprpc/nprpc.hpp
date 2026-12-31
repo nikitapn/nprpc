@@ -1188,16 +1188,16 @@ public:
     cfg_->http_websocket_requests_burst = burst;
     return *this;
   }
-#endif
 
-#if defined(NPRPC_ENABLE_HTTP3)
   /// Largest WebSocket message accepted.
   RpcBuilderHttp& max_websocket_message_size(size_t bytes) noexcept
   {
     cfg_->http_websocket_max_message_size = bytes;
     return *this;
   }
+#endif
 
+#if defined(NPRPC_ENABLE_HTTP3)
   /// Largest WebTransport message accepted.
   RpcBuilderHttp& max_webtransport_message_size(size_t bytes) noexcept
   {
@@ -1206,6 +1206,7 @@ public:
   }
   /// Set the number of dedicated HTTP/3 worker sockets/threads.
   /// Pass 0 to auto-size from hardware concurrency; default: 4.
+  /// macOS always runs one.
   RpcBuilderHttp& http3_workers(size_t count) noexcept
   {
     cfg_->http3_worker_count = count;

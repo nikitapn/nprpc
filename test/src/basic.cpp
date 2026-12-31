@@ -114,7 +114,9 @@ TEST_F(NprpcTest, TestBasic)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 // Preferred transport is a soft hint for select_endpoint().
@@ -206,7 +208,9 @@ TEST_F(NprpcTest, TestException)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 // Optional types test
@@ -246,7 +250,9 @@ TEST_F(NprpcTest, TestOptional)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 TEST_F(NprpcTest, ProduceHostJson)
@@ -335,7 +341,9 @@ TEST_F(NprpcTest, TestNested)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 TEST_F(NprpcTest, TestFixedSizeArrays)
@@ -398,7 +406,9 @@ TEST_F(NprpcTest, TestFixedSizeArrays)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 // Zero-copy out-direct test — verifies OwnedSpan and OwnedDirect wrappers
@@ -462,7 +472,9 @@ TEST_F(NprpcTest, TestDirect)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 // Large message test to verify async_write fix for messages >2.6MB
@@ -510,7 +522,9 @@ TEST_F(NprpcTest, TestLargeMessage)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 TEST_F(NprpcTest, UserSuppliedObjectIdPolicy)
@@ -1005,12 +1019,16 @@ TEST_F(NprpcTest, TestBadInput)
   exec_test(nprpc::ObjectActivationFlags::ws);
   exec_test(nprpc::ObjectActivationFlags::wss);
   exec_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_test(nprpc::ObjectActivationFlags::quic);
+#endif
   exec_stream_test(nprpc::ObjectActivationFlags::tcp);
   exec_stream_test(nprpc::ObjectActivationFlags::ws);
   exec_stream_test(nprpc::ObjectActivationFlags::wss);
   exec_stream_test(nprpc::ObjectActivationFlags::shm);
+#ifdef NPRPC_QUIC_ENABLED
   exec_stream_test(nprpc::ObjectActivationFlags::quic);
+#endif
 }
 
 #ifdef NPRPC_HAS_QUIC
@@ -1168,7 +1186,9 @@ TEST_F(NprpcTest, TestCoroutineCallsInSequence)
     {"ws", nprpc::ObjectActivationFlags::ws},
 #endif
     {"shm", nprpc::ObjectActivationFlags::shm},
+#ifdef NPRPC_QUIC_ENABLED
     {"quic", nprpc::ObjectActivationFlags::quic},
+#endif
   };
   for (const auto& [name, flag] : transports) {
     SCOPED_TRACE(name);
@@ -1210,7 +1230,9 @@ TEST_F(NprpcTest, TestCancellationInFlight)
     {"ws", nprpc::ObjectActivationFlags::ws},
 #endif
     {"shm", nprpc::ObjectActivationFlags::shm},
+#ifdef NPRPC_QUIC_ENABLED
     {"quic", nprpc::ObjectActivationFlags::quic},
+#endif
   };
   for (const auto& [name, flag] : transports) {
     SCOPED_TRACE(name);
