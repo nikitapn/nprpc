@@ -263,6 +263,25 @@ Egress frames carry a `gso_segment_size` field. When set, the egress reader issu
 
 Default ring sizes: 32 MiB each (configurable via `kShmIngressRingSize` / `kShmEgressRingSize` in `quic_shm_channel.hpp`).
 
+### Clients that change address
+
+On SHM routes a QUIC connection survives its client getting a new address:
+
+- **NAT rebinding**: the connection ID stays the same, and the router has learned it from the client's earlier packets.
+- **A change of network** (Wi-Fi to mobile): the client switches to a connection ID the router has never seen, because the backend issued it inside an encrypted frame. The backend puts a server ID in every connection ID, and the router routes by that.
+
+| Bytes of the connection ID | Content |
+|---|---|
+| 0 | HTTP/3 worker, read by the eBPF programs |
+| 1–4 | Server ID: FNV-1a hash of `shm_ingress_channel` |
+| 5–17 | Random |
+
+Nothing needs configuring. If two channel names hash to the same ID, the router says so at startup. Backends built against an older libnprpc put no server ID in, so only NAT rebinding works for them.
+
+A server ID is visible on the wire and proves nothing. The backend validates the new address before trusting it, and a client routed this way counts against `udp_new_initials_per_ip_per_second`, `udp_new_initials_per_second` and the session limits, as a new one would. `moved_clients` in the stats counts both cases, `server_id_routed` the second.
+
+Routes without `shm_ingress_channel` go by client address only, so a client that moves has to reconnect.
+
 ### Example: two backends, both using SHM
 
 ```json

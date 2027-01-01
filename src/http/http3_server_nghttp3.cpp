@@ -17,6 +17,7 @@
 #include <nprpc/impl/nprpc_impl.hpp>
 #include <nprpc/impl/misc/thread_identity.hpp>
 #include <nprpc/impl/page_dispatch.hpp>
+#include <nprpc/impl/quic_server_id.hpp>
 #include <nprpc/common.hpp>
 
 #include <nghttp3/nghttp3.h>
@@ -285,6 +286,13 @@ void generate_server_connection_id(ngtcp2_cid* cid,
 
   if (cidlen != 0) {
     cid->data[0] = worker_id;
+  }
+
+  // Only a server behind npquicrouter has anyone to tell.
+  constexpr size_t id_end = kQuicServerIdOffset + kQuicServerIdSize;
+  if (!g_cfg.shm_ingress_channel.empty() && cidlen >= id_end) {
+    const auto id = quic_server_id(g_cfg.shm_ingress_channel);
+    std::copy(id.begin(), id.end(), cid->data + kQuicServerIdOffset);
   }
 }
 

@@ -38,6 +38,7 @@
 #include "country_table.hpp"
 #include "quic_initial.hpp"
 #include "quic_shm_channel.hpp"
+#include <nprpc/impl/quic_server_id.hpp>
 #include "sni_parser.hpp"
 
 #if defined(NPRPC_ROUTER_REUSEPORT_BPF_ENABLED) && defined(SO_ATTACH_REUSEPORT_EBPF)
@@ -641,6 +642,7 @@ struct RouterStats {
     Counter handshake_timeouts{0};    // Sessions that never finished a handshake.
     Counter idle_timeouts{0};
     Counter moved_clients{0};
+    Counter server_id_routed{0};      // Of those, by the server ID in a new connection ID.
     Counter tcp_cap_drops{0};
     Counter tcp_peek_timeouts{0};
 };
@@ -852,6 +854,7 @@ static std::vector<std::pair<const char*, uint64_t>> router_counters() {
             {"handshake_timeouts", count(g_stats.handshake_timeouts)},
             {"idle_timeouts", count(g_stats.idle_timeouts)},
             {"moved_clients", count(g_stats.moved_clients)},
+            {"server_id_routed", count(g_stats.server_id_routed)},
             {"tcp_cap_drops", count(g_stats.tcp_cap_drops)},
             {"tcp_peek_timeouts", count(g_stats.tcp_peek_timeouts)}};
 }
@@ -1436,6 +1439,8 @@ struct UdpSession {
     std::unique_ptr<RouterLimiter::Slot> slot;
     // Has sent a short header, which a client can't before finishing the handshake.
     bool established = false;
+    // Arrived by route_moved_client, so its country was counted at its first address.
+    bool moved = false;
     // SHM mode only — non-owning pointer into UdpRouter::shm_ingress_map_.
     ShmIngressWriter* shm_ingress = nullptr;
     // The connection ID last published to g_shm_cid_routes, and when.  Comparing
@@ -1529,6 +1534,8 @@ class UdpRouter {
     // When a route has no shm_ingress_channel, a per-session UDP backend_sock is used.
     std::unordered_map<std::string, std::unique_ptr<ShmIngressWriter>> shm_ingress_map_;
     std::unordered_map<std::string, std::unique_ptr<ShmEgressReader>> shm_egress_map_;
+    // Backends by the ID they put in their connection IDs.
+    std::map<nprpc::impl::QuicServerId, ShmCidRoutes::Route> server_id_routes_;
 
 public:
     // Single-worker constructor: creates and binds the socket internally.
@@ -1606,6 +1613,22 @@ private:
                             r.shm_ingress_channel, creates_rings,
                             ring_bytes(r.shm_ingress_ring_kib, kShmIngressRingSize)));
                 }
+            }
+        }
+        // Routes sharing a channel share a backend; a moved client then counts
+        // towards the first, as its SNI is long gone.
+        std::map<nprpc::impl::QuicServerId, std::string> channels;
+        for (const auto& r : routes_.routes) {
+            if (r.shm_ingress_channel.empty() || !r.has_udp) continue;
+            const auto id = nprpc::impl::quic_server_id(r.shm_ingress_channel);
+            const auto [it, added] = channels.emplace(id, r.shm_ingress_channel);
+            if (added) {
+                server_id_routes_.emplace(id, ShmCidRoutes::Route{
+                    shm_ingress_map_.at(r.shm_ingress_channel).get(), r.udp_ep, r.stats});
+            } else if (it->second != r.shm_ingress_channel && is_primary) {
+                std::cerr << "[UDP] SHM ingress channels '" << it->second << "' and '" << r.shm_ingress_channel
+                          << "' have the same server ID; clients of the second that change network "
+                             "will lose their connection. Rename one.\n";
             }
         }
         // Create the egress rings (s2c): the top-level one, and one per route
@@ -1738,7 +1761,8 @@ private:
             it->second->last_seen = std::chrono::steady_clock::now();
             if (n > 0 && !(data[0] & 0x80u) && !it->second->established) {
                 it->second->established = true;
-                g_geoip.count(it->second->stats->quic_countries, it->second->client_ep.address());
+                if (!it->second->moved)
+                    g_geoip.count(it->second->stats->quic_countries, it->second->client_ep.address());
             }
             auto* site = it->second->stats;
             site->packets.fetch_add(1, std::memory_order_relaxed);
@@ -1925,12 +1949,32 @@ private:
         g_shm_cid_routes.learn(*cid, {sess.shm_ingress, sess.backend_ep, sess.stats});
     }
 
-    // A known connection ID from an unknown address is a client that moved.
+    std::optional<ShmCidRoutes::Route> find_server_id(std::string_view cid) const {
+        nprpc::impl::QuicServerId id;
+        std::memcpy(id.data(), cid.data() + nprpc::impl::kQuicServerIdOffset, id.size());
+        const auto it = server_id_routes_.find(id);
+        if (it == server_id_routes_.end()) return std::nullopt;
+        return it->second;
+    }
+
+    // A server's connection ID from an unknown address is a client that moved.
+    // After a NAT rebinding the ID is one it used before; a client that changed
+    // network itself uses a new one, of which only the server ID means anything.
     bool route_moved_client(std::span<const uint8_t> datagram, const udp::endpoint& sender) {
         const auto cid = short_header_cid(datagram);
         if (!cid) return false;
-        const auto route = g_shm_cid_routes.find(*cid);
-        if (!route) return false;
+        auto route = g_shm_cid_routes.find(*cid);
+        const bool by_server_id = !route;
+        if (by_server_id) {
+            route = find_server_id(*cid);
+            if (!route) return false;
+            // Unlike a whole connection ID, a server ID is easily copied onto
+            // packets from made-up addresses, so it earns no more trust than an Initial.
+            if (!g_limiter.allow_initial(sender.address())) {
+                g_stats.initial_rate_limited.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+        }
 
         auto slot = g_limiter.acquire(RouterLimiter::Session, sender.address());
         if (!slot) {
@@ -1941,8 +1985,11 @@ private:
         sess->shm_ingress = route->writer;
         sess->slot = std::move(slot);
         sess->set_stats(route->stats); // The same client, so not a new session.
-        sess->established = true;
+        sess->moved = true;
+        // One packet with a copied server ID gets the short handshake timeout.
+        sess->established = !by_server_id;
         sessions_.emplace(sender, sess);
+        if (by_server_id) g_stats.server_id_routed.fetch_add(1, std::memory_order_relaxed);
         g_stats.moved_clients.fetch_add(1, std::memory_order_relaxed);
         std::clog << "[UDP] Client moved to " << sender << "\n";
         learn_connection_id(*sess, datagram);

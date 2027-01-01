@@ -654,8 +654,22 @@ if(NPRPC_ENABLE_HTTP3)
 endif()
 
 if(NPRPC_ENABLE_HTTP3 AND NPRPC_BUILD_ROUTER)
+  add_executable(http3_migration_client src/http3_migration_client.cpp)
+  target_compile_features(http3_migration_client PRIVATE cxx_std_20)
+  target_include_directories(http3_migration_client PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/ngtcp2/lib/includes
+    ${CMAKE_BINARY_DIR}/third_party/ngtcp2/lib/includes
+    ${CMAKE_SOURCE_DIR}/third_party/ngtcp2/crypto/includes)
+  if(NPRPC_USE_BORINGSSL)
+    target_link_libraries(http3_migration_client PRIVATE
+      ngtcp2_crypto_boringssl_static ngtcp2_static OpenSSL::SSL OpenSSL::Crypto)
+  else()
+    target_link_libraries(http3_migration_client PRIVATE
+      ngtcp2_crypto_ossl_static ngtcp2_static OpenSSL::SSL OpenSSL::Crypto)
+  endif()
+
   # The test runs these, and the usual test targets are what gets built before it.
-  add_dependencies(nprpc_test npquicrouter)
+  add_dependencies(nprpc_test npquicrouter http3_migration_client)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME Http3RouterRebinding COMMAND ${Python3_EXECUTABLE}
@@ -663,6 +677,12 @@ if(NPRPC_ENABLE_HTTP3 AND NPRPC_BUILD_ROUTER)
       $<TARGET_FILE:http3_rebinding_fixture> $<TARGET_FILE:npquicrouter>
       ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key)
     set_tests_properties(Http3RouterRebinding PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+    add_test(NAME Http3RouterMigration COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/http3_router_migration_test.py
+      $<TARGET_FILE:http3_rebinding_fixture> $<TARGET_FILE:npquicrouter>
+      ${CMAKE_SOURCE_DIR}/certs/out/localhost.crt ${CMAKE_SOURCE_DIR}/certs/out/localhost.key
+      $<TARGET_FILE:http3_migration_client>)
+    set_tests_properties(Http3RouterMigration PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
     add_test(NAME RouterLimits COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/router_limits_test.py
       $<TARGET_FILE:http3_rebinding_fixture> $<TARGET_FILE:npquicrouter>
