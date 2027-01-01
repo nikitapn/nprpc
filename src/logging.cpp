@@ -9,8 +9,11 @@ namespace nprpc::impl {
 
 NPRPC_API std::shared_ptr<SimpleLogger>& get_logger()
 {
-  static std::shared_ptr<SimpleLogger> logger =
-      std::make_shared<SimpleLogger>("NPRPC", LogLevel::info);
+  // Leaked on purpose: a process that exits without Rpc::destroy() still has
+  // the shared memory listener's threads, and they log while another static's
+  // destructor stops them, which may be after this one's would have run.
+  static auto& logger = *new std::shared_ptr<SimpleLogger>(
+      std::make_shared<SimpleLogger>("NPRPC", LogLevel::info));
   return logger;
 }
 
